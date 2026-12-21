@@ -1,0 +1,65 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug one scenario (scripted agent)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/run_demo.py",
+      "args": [
+        "--scenario",
+        "${input:scenario}"
+      ],
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Debug one scenario (real Claude)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/run_demo.py",
+      "args": [
+        "--agent",
+        "claude",
+        "--scenario",
+        "${input:scenario}"
+      ],
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Debug one scenario (OpenRouter)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/run_demo.py",
+      "args": [
+        "--agent",
+        "openrouter",
+        "--model",
+        "${input:orModel}",
+        "--scenario",
+        "${input:scenario}"
+      ],
+      "console": "integratedTerminal"
+    }
+  ],
+  "inputs": [
+    {
+      "id": "scenario",
+      "type": "pickString",
+      "description": "Scenario",
+      "options": [
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "S6"
+      ],
+      "default": "S2"
+    },
+    {
+      "id": "orModel",
+      "type": "promptString",
+      "description": "OpenRouter model id (vendor/model-name)"
+    }
+  ]
+}

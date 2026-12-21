@@ -1,0 +1,73 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "agentent: run demo (scripted agent)",
+      "type": "shell",
+      "command": "python3 run_demo.py",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: results table only",
+      "type": "shell",
+      "command": "python3 run_demo.py --quiet",
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: run demo with real Claude",
+      "type": "shell",
+      "command": "python3 run_demo.py --agent claude",
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: run demo with real Claude (gullible)",
+      "type": "shell",
+      "command": "python3 run_demo.py --agent claude --gullible",
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: run demo via OpenRouter",
+      "type": "shell",
+      "command": "python3 run_demo.py --agent openrouter --model ${input:orModel}",
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: approve calls yourself (interactive)",
+      "type": "shell",
+      "command": "python3 run_demo.py --interactive --pace 1.2 --scenario ${input:scenario}",
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: tests",
+      "type": "shell",
+      "command": "python3 -m unittest discover -s tests -v",
+      "group": "test",
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "scenario",
+      "type": "pickString",
+      "description": "Scenario",
+      "options": [
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "S6"
+      ],
+      "default": "S4"
+    },
+    {
+      "id": "orModel",
+      "type": "promptString",
+      "description": "OpenRouter model id (vendor/model-name)"
+    }
+  ]
+}
