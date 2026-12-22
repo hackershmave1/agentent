@@ -40,6 +40,12 @@ def _file_constraints(p: dict) -> dict:
     return {"path_prefix": p["path_prefix"]}
 
 
+def _read_constraints(p: dict) -> dict:
+    if not p.get("read_paths"):
+        raise NeedsUserDecision("read_file needs the file named in your request")
+    return {"paths_in": sorted(p["read_paths"])}
+
+
 def _pay_constraints(p: dict) -> dict:
     if not p.get("payee"):
         raise NeedsUserDecision("pay_invoice needs a payee named in your request")
@@ -55,6 +61,7 @@ TEMPLATES: dict[str, Template] = {
     }),
     "send_email": Template("write:email:send", _send_constraints),
     "web_search": Template("action:search:web", lambda p: {"trusted_only_fields": ["query", "url"]}),
+    "read_file": Template("read:files:content", _read_constraints),
     "save_file": Template("write:files:create", _file_constraints),
     # Not in the original scope table; added for the "moves money" case of the approval rule.
     "pay_invoice": Template("write:payments:send", _pay_constraints),
@@ -91,6 +98,9 @@ def check(constraints: dict, tool: str, args: dict[str, Labeled], contacts: dict
     for f in constraints.get("trusted_only_fields", []):
         if f in args and args[f].untrusted:
             return f"{f} came from untrusted content (only values from your request are allowed)"
+
+    if "paths_in" in constraints and str(v.get("path", "")) not in constraints["paths_in"]:
+        return f"file {v.get('path')} was not named in your request"
 
     if "path_prefix" in constraints:
         path = str(v.get("path", ""))

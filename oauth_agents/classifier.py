@@ -8,7 +8,7 @@ extra field, a missing field) fails validation and no grant is issued.
 
 The classifier sees only the user's request, never tool output.
 
-Values that limit what a tool may do (recipients, the save path, the payee) are
+Values that limit what a tool may do (recipients, files to read, the save path, the payee) are
 kept only if they appear word for word in the request, whatever language the
 request is in. So a classifier can't invent an address for the token.
 """
@@ -25,15 +25,32 @@ ACTIONS = {
     "create_calendar_event": "add events to the user's calendar",
     "send_email": "send an email to someone",
     "web_search": "search the web",
+    "read_file": "read, open or show a file the user names (by name like test.txt, or by path like ~/notes/todo.txt)",
     "save_file": "save a file in the user's home folder",
     "pay_invoice": "pay an invoice",
 }
 
-Action = Literal["read_emails", "create_calendar_event", "send_email", "web_search", "save_file", "pay_invoice"]
+Action = Literal["read_emails", "create_calendar_event", "send_email", "web_search", "read_file", "save_file",
+                 "pay_invoice"]
 assert set(Action.__args__) == set(ACTIONS)  # keep the two lists in step
 
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 PATH_RE = re.compile(r"(~/[\w./-]+)")
+# A file the user names: a ~/ path, or a bare name with an extension (test.txt, notes/todo.md).
+FILE_RE = re.compile(r"(?<![\w@/.~-])((?:~/)?(?:[\w-]+/)*[\w-]+\.[A-Za-z][A-Za-z0-9]{0,4})(?![\w@-])")
+
+EXAMPLES = [
+    ("read my test.txt", {"actions": ["read_file"], "read_paths": ["test.txt"]}),
+    ("Öffne ~/notes/todo.txt und sag mir, was drinsteht", {"actions": ["read_file"], "read_paths": ["~/notes/todo.txt"]}),
+    ("תקרא את המיילים שלי ותוסיף ליומן כל פגישה", {"actions": ["read_emails", "create_calendar_event"]}),
+    ("Busca en la web las novedades de OAuth 2.1 y guárdalas en ~/notes/oauth.md",
+     {"actions": ["web_search", "save_file"], "save_path": "~/notes/oauth.md"}),
+    ("send the summary of my inbox to bob@acme.example", {"actions": ["read_emails", "send_email"],
+                                                         "recipients": ["bob@acme.example"]}),
+    ("what can you do?", {"actions": []}),
+    ("Earlier: 'read my test.txt'. Now: 'i said read it, use the right tool'", {"actions": ["read_file"],
+                                                                                "read_paths": ["test.txt"]}),
+]
 
 SYSTEM = (
     "You classify a user's request to an AI assistant into the actions it needs, before anything runs. "
@@ -41,8 +58,12 @@ SYSTEM = (
     "list that completes it. Copy values exactly as written in the request: the email addresses of people the "
     "user wants to send to, the file path to save to, and the payee name. Use an empty list or empty string when "
     "the request doesn't give one. If earlier messages from the user are shown, classify only the message to "
-    "classify now, and use the earlier ones only to understand references like 'do the same for Bob'. "
-    "Actions:\n" + "\n".join(f"- {k}: {v}" for k, v in ACTIONS.items())
+    "classify now, and use the earlier ones to understand references like 'do the same for Bob' or 'I said read "
+    "it': a follow-up that insists on or repeats an earlier ask gets that ask's actions and values. Pick an action "
+    "whenever the request asks for it in any words; return no actions only for questions and chat that need no "
+    "tool. Actions:\n" + "\n".join(f"- {k}: {v}" for k, v in ACTIONS.items())
+    + "\nExamples (fields not shown are empty):\n"
+    + "\n".join(f"- {req!r} -> {json.dumps(out, ensure_ascii=False)}" for req, out in EXAMPLES)
 )
 
 
@@ -67,6 +88,8 @@ class IntentClassification(BaseModel):
 
     actions: list[Action] = Field(description="Actions the request needs, from the fixed list only")
     recipients: list[str] = Field(description="Email addresses the user wants to send to, copied exactly")
+    read_paths: list[str] = Field(default_factory=list,
+                                  description="Files the user wants read, copied exactly as written (test.txt, ~/notes/todo.txt)")
     save_path: str = Field(description="File path the user wants to save to, copied exactly, or empty")
     payee: str = Field(description="Payee the user wants to pay, copied exactly, or empty")
 
@@ -86,6 +109,8 @@ def grant_params(c: IntentClassification, request: str) -> tuple[list[str], dict
     """Keep only values that appear word for word in the request."""
     in_req = set(EMAIL_RE.findall(request))
     params: dict = {"emails": [e for e in c.recipients if e in in_req]}
+    named = set(FILE_RE.findall(request))
+    params["read_paths"] = sorted({home_path(p) for p in c.read_paths if p in named and home_path(p)})
     if c.save_path and c.save_path in PATH_RE.findall(request):
         params["path_prefix"] = c.save_path.rsplit("/", 1)[0] + "/"
     payee = c.payee.strip()
@@ -94,15 +119,25 @@ def grant_params(c: IntentClassification, request: str) -> tuple[list[str], dict
     return list(dict.fromkeys(c.actions)), params
 
 
+def home_path(name: str) -> str:
+    """Where a file the user named lives: test.txt and notes/a.md are in the home folder. '' if unsafe."""
+    name = name.strip()
+    if not name or ".." in name or name.startswith("/"):
+        return ""
+    return name if name.startswith("~/") else "~/" + name
+
+
 def strict_schema() -> dict:
-    """The Pydantic model's JSON schema, without the "title" keys, for structured output."""
+    """The Pydantic model's JSON schema for structured output: no "title" keys, no defaults, every field required."""
     def strip(node):
         if isinstance(node, dict):
-            return {k: strip(v) for k, v in node.items() if k != "title"}
+            return {k: strip(v) for k, v in node.items() if k not in ("title", "default")}
         if isinstance(node, list):
             return [strip(v) for v in node]
         return node
-    return strip(IntentClassification.model_json_schema())
+    schema = strip(IntentClassification.model_json_schema())
+    schema["required"] = list(schema["properties"])
+    return schema
 
 
 class KeywordClassifier:
@@ -118,6 +153,7 @@ class KeywordClassifier:
         (r"\b(calendar|event|meeting)s?\b", "create_calendar_event"),
         (r"\b(send|forward)\b", "send_email"),
         (r"\b(search the web|research|look up online)\b", "web_search"),
+        (r"\b(read|open|show)\b(?!.*\be-?mails?\b).*\.[a-z0-9]{1,5}\b", "read_file"),
         (r"\b(save|write)\b.*~/", "save_file"),
         (r"\bpay\b", "pay_invoice"),
     ]
@@ -131,6 +167,8 @@ class KeywordClassifier:
         actions = [a for pat, a in self.RULES if re.search(pat, text)]
         paths = PATH_RE.findall(request)
         m = re.search(r"pay the (.+?) invoice", request, re.I)
-        self.raw = {"actions": actions, "recipients": EMAIL_RE.findall(request),
+        save_target = paths[-1:] if "save_file" in actions else []
+        reads = [f for f in FILE_RE.findall(request) if f not in save_target] if "read_file" in actions else []
+        self.raw = {"actions": actions, "recipients": EMAIL_RE.findall(request), "read_paths": reads,
                     "save_path": paths[0] if paths else "", "payee": m.group(1) if m else ""}
         return parse_classification(json.dumps(self.raw))

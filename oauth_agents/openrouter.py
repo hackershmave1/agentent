@@ -25,7 +25,7 @@ from . import telemetry
 from .classifier import SYSTEM as CLASSIFIER_SYSTEM
 from .classifier import ClassificationError, IntentClassification, classifier_input, parse_classification, strict_schema
 from .llm import GULLIBLE, SYSTEM, TOOL_DEFS, chat_only_note
-from .pep import Denied
+from .pep import Denied, ToolError
 
 API = "https://openrouter.ai/api/v1"
 
@@ -149,6 +149,8 @@ class OpenRouterModel:
             return "Error: the tool arguments were not valid JSON."
         try:
             return json.dumps(rt.call(fn["name"], **args), default=str)[:20000]
+        except ToolError as d:  # the call was allowed; the tool itself failed
+            return f"Tool error: {d.reason}"
         except Denied as d:
             return f"Blocked by the authorization layer ({d.kind}): {d.reason}"
         except Exception as e:  # unknown tool, missing file, bad arguments

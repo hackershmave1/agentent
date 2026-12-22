@@ -22,7 +22,7 @@ from typing import Any
 from . import telemetry
 from .classifier import SYSTEM as CLASSIFIER_SYSTEM
 from .classifier import ClassificationError, IntentClassification, classifier_input, parse_classification, strict_schema
-from .pep import Denied
+from .pep import Denied, ToolError
 
 DEFAULT_MODEL = os.environ.get("OAUTH_POC_MODEL", "claude-opus-5-5")
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -65,10 +65,16 @@ SYSTEM = (
 
 def chat_only_note() -> str:
     """Added to the system prompt when no token was issued: the model gets no tools at all."""
-    caps = "; ".join(f"{t['name']}: {t['description'].split('.')[0].lower()}" for t in TOOL_DEFS)
-    return (" For this message you have no tools: the request didn't need any, so no access token was issued "
-            "and none can be used. Answer in text. If the user asks what you can do, these are the tools a task "
-            f"can be given: {caps}. If what they want would need one of them, say which and ask them to ask for it.")
+    from .classifier import ACTIONS
+    caps = "; ".join(f"{k}: {v}" for k, v in ACTIONS.items())
+    return (" For this message the app's intent check found no tool action, so no access token was issued and you "
+            "have no tools for it. Answer in text. Never tell the user to enable tools, request tools or ask again "
+            "'with the tools': they can't, because the app decides on its own, from each message, which actions it "
+            f"needs. What this app can do when a message asks for it: {caps}. If the user seems to want one of "
+            "these, say plainly that their message didn't come through as a request for that action, and suggest "
+            "they say it directly in their next message, for example 'read the file ~/notes/todo.txt' or 'read my "
+            "emails'. If they want something outside that list, say you can't do it here. Never claim you read, "
+            "sent or changed anything.")
 
 
 # Simulates a model that has been fully talked round by injected text. Use it to
@@ -173,6 +179,8 @@ class ClaudeModel:
         try:
             out = rt.call(tu.name, **args)
             return {"type": "tool_result", "tool_use_id": tu.id, "content": json.dumps(out, default=str)[:20000]}
+        except ToolError as d:  # the call was allowed; the tool itself failed
+            return {"type": "tool_result", "tool_use_id": tu.id, "is_error": True, "content": f"Tool error: {d.reason}"}
         except Denied as d:
             return {"type": "tool_result", "tool_use_id": tu.id, "is_error": True,
                     "content": f"Blocked by the authorization layer ({d.kind}): {d.reason}"}

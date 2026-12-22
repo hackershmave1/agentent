@@ -256,6 +256,8 @@ def run_tool(world: World, tool: str, token: str, plain: dict):
             return getattr(world, tool)(token, **plain)
     except TokenError as e:  # the tool's own check refused the token
         raise ToolError("invalid_token", f"the {tool} tool refused the token: {e}") from e
+    except FileNotFoundError as e:
+        raise ToolError("tool_error", f"no such file: {e.args[0] if e.args else ''}") from e
     except TypeError as e:
         raise ToolError("tool_error", f"bad arguments for {tool}: {e}") from e
     except Exception as e:

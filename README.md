@@ -47,7 +47,9 @@ The unprotected baseline in the demo is exactly "grant all": the same token serv
 
 Code alone can't read intent. "Read my emails and add the meetings to my calendar" can be written a hundred ways, and in German it's *"Lies meinen Posteingang und trag jede Besprechung in meinen Kalender ein"*. Keyword matching misses that entirely. So a fast model reads the request and classifies it.
 
-A model's output still isn't trusted as is. It has to parse into `IntentClassification`, a Pydantic model whose `actions` field only accepts labels from a fixed list. An unknown label, an extra field, a refusal or text that isn't JSON fails validation, and no token is issued. The same Pydantic model generates the JSON schema the model is asked to follow. The classifier never sees tool output, and any recipient, path or payee it returns that isn't written word for word in your request is dropped, so it can't invent an address for the token.
+A model's output still isn't trusted as is. It has to parse into `IntentClassification`, a Pydantic model whose `actions` field only accepts labels from a fixed list. An unknown label, an extra field, a refusal or text that isn't JSON fails validation, and no token is issued. The same Pydantic model generates the JSON schema the model is asked to follow. The classifier never sees tool output, and any recipient, file, path or payee it returns that isn't written word for word in your request is dropped, so it can't invent an address for the token.
+
+Small, cheap models need help to classify well, so the classifier's prompt describes each action in plain words and gives a few examples in English, German, Hebrew and Spanish, including a follow-up ("I said read it") that reuses the earlier ask. Reading a file is an action you can ask for, limited to the files you name: the attack scenarios still get no file access, because none of their requests names a file.
 
 The English keyword matcher is still there as the scripted fallback, so the demo runs with no API key. On the German request it finds nothing and issues no token: safe, but your task isn't done. That's scenario S7.
 
@@ -96,6 +98,7 @@ A scope names a resource and a verb (`read:email:content`, `write:calendar:creat
 | `write:calendar:create` | attendees must be existing internal contacts; text from untrusted mail is capped and may not contain links |
 | `write:email:send` | recipients must be named in your request |
 | `action:search:web` | query and URL must come from your request, never from a search result |
+| `read:files:content` | only the files you named ("read my test.txt" opens `~/test.txt` and nothing else) |
 | `write:files:create` | path must be under the folder you named |
 | `write:payments:send` | payee must be named in your request; amount capped |
 
