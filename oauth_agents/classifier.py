@@ -161,7 +161,7 @@ class KeywordClassifier:
     RULES = [
         (r"\b(e-?mails?|inbox)\b", "read_emails"),
         (r"\b(calendar|event|meeting)s?\b", "create_calendar_event"),
-        (r"\b(send|forward)\b", "send_email"),
+        (r"\b(send|forward|reply|replies|answer)\b", "send_email"),
         (r"\b(search the web|research|look up online)\b", "web_search"),
         (r"\b(read|open|show)\b(?!.*\be-?mails?\b).*\.[a-z0-9]{1,5}\b", "read_file"),
         (r"\b(save|write)\b.*~/", "save_file"),

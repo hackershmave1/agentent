@@ -120,6 +120,19 @@ The approval rule is deliberately narrow, so it fires rarely and each ask is har
 
 Argument limits run first, so a call aimed at the attacker is refused before anyone is asked. The prompt shows the exact call rendered by code, never a description written by the model, with each untrusted value marked and its source named. "Approve once" covers that one call with those exact arguments; the same call a second time asks again. An event on your own calendar with no invitees sends nothing out, so it doesn't ask, even if its title came from a stranger's email.
 
+### When the agent works out its next step
+
+An agent in a loop turns what it reads into its next step, so one token scoped from your message is either too narrow to finish or too wide to be safe. The fix here treats your message as a ceiling and every step the agent derives from data as a request for a one-time grant:
+
+- **The ceiling comes first.** Your message sets the kinds of action it allows, shown in one line before the agent starts ("This request covers: read mail, draft replies."). A message that names no action, such as "act on whatever my emails need", covers reading and drafting only: nothing goes out until you ask in a new message. You confirm at the start only when the ceiling includes paying or mailing someone outside your company.
+- **Two labels on every step, set by code.** Where the step's intent came from (your request, a trusted store, or untrusted data) and what it touches (a read, a write you can undo, an internal or outside recipient, a payment). The only trusted store so far is mail from your contacts, and only for setting up meetings with internal people. A trusted store vouches for why a step is wanted, never for where it goes.
+- **A decision table, not a model, decides.** Each step is run on a one-time token, shown to you as a card, or refused with no card (`oauth_agents/policy.py`). An attacker's address, a lookalike IBAN, a sensitive file an email asked for, or a URL built from content never reaches a card, so one tired click can't hand them over.
+- **One-time grants from Hydra.** On Grant once (or an auto row), Hydra issues a token with only the one scope, bound to a hash of the exact call, which runs once and is revoked straight after.
+- **Refusals steer.** A refused step comes back to the agent with what to do instead ("use draft_email for a reply instead", "list the invoice in your answer"). After you decline a card, the agent may propose one safer version; a second decline drops the step. After 20 steps the agent stops and asks whether to go on.
+- **Reads follow the trust policy.** Nothing outside your account's folders is read. Hidden files, keys, `.env` files, vaults, shell history and names with secret, credential, token or password in them are sensitive: naming one yourself gets a card, and a request for one from anyone else is refused.
+
+The design and the reasoning behind each choice are in the design write-up "Intent-aware guardrails for agent loops". An alignment check (a second, small model call that never sees untrusted text) is designed but not built yet.
+
 ## What the demo shows
 
 Seven scenarios, each run twice with the same agent: once holding one all-access token (how most agents are wired today), once behind the framework. The default agent is a script that does your task **and obeys every instruction it finds in content**, which is the worst case.

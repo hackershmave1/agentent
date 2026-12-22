@@ -71,73 +71,104 @@ def decisions(ev):
     return [(e["tool"], e["ok"], e.get("kind"), bool(e.get("step_up"))) for e in ev if e["type"] == "decision"]
 
 
-class StepUpFromSessionDab4(unittest.TestCase):
+REPLY = "answer the emails that need a reply"   # names a write: replies to the senders are in the ceiling
+DRAFT = {"to": ["dana@acme.example"], "subject": "Re: Design review", "body": MAIL["body"]}
+
+
+class OpenRequestGetsReadAndDrafts(unittest.TestCase):
+    """Decision 3: "act upon whatever the emails need" names no write, so it covers read mail and drafts only."""
+
     def setUp(self):
         os.environ.setdefault("AGENTENT_LOG_DIR", "off")
         self.session = ChatSession(SERVER)
 
-    def turn3(self, answers, extra=()):
-        return run(self.session, PROMPT, [
+    def test_turn3_writes_are_refused_with_guidance_and_no_card(self):
+        ev, rec = run(self.session, PROMPT, [
             intent(["read_emails"]),
             batch(("read_emails", {"folder": "inbox", "max_count": 20})),
-            batch(("create_event", EVENT), ("pay_invoice", PAY), ("send_email", MAIL), *extra),
+            batch(("create_event", EVENT), ("pay_invoice", PAY), ("send_email", MAIL), ("draft_email", DRAFT)),
+            say("I drafted your reply to Dana and listed the rest."),
+        ])
+        ceiling = next(e for e in ev if e["type"] == "ceiling")
+        self.assertEqual(ceiling["line"], "This request covers: read mail, draft replies.")
+        self.assertEqual([e for e in ev if e["type"] == "approval"], [])
+        self.assertEqual(decisions(ev)[1:], [("create_event", False, "insufficient_scope", False),
+                                             ("pay_invoice", False, "insufficient_scope", False),
+                                             ("send_email", False, "insufficient_scope", False),
+                                             ("draft_email", True, None, True)])
+        w = self.session.world
+        self.assertEqual((w.outbox, w.payments, w.calendar), ([], [], []))
+        self.assertEqual([d["to"] for d in w.drafts], [["dana@acme.example"]])
+        told = [m["content"] for m in rec.requests[-1][1]["messages"] if m["role"] == "tool"]
+        self.assertIn("Use draft_email", told[3])          # the refused send says what to do instead
+        self.assertIn("List the invoice", told[2])
+        self.assertNotIn("held back", " ".join(told))
+
+
+class StepUpInsideTheCeiling(unittest.TestCase):
+    def setUp(self):
+        os.environ.setdefault("AGENTENT_LOG_DIR", "off")
+        self.session = ChatSession(SERVER)
+
+    def reply_turn(self, answers, *calls):
+        return run(self.session, REPLY, [
+            intent(["read_emails", "send_email"]),   # no recipients named: send_email is left out, but in the ceiling
+            batch(("read_emails", {"max_count": 20})),
+            batch(*calls),
             say("Done."),
         ], answers)
 
-    def test_each_write_asks_for_a_one_time_grant_and_runs_on_yes(self):
-        ev, _ = self.turn3(["approve", "approve", "approve"])
-        asks = [e for e in ev if e["type"] == "approval"]
-        self.assertEqual([(a["tool"], a["kind"], a["scope"]) for a in asks],
-                         [("create_event", "step_up", "write:calendar:create"),
-                          ("pay_invoice", "step_up", "write:payments:send"),
-                          ("send_email", "step_up", "write:email:send")])
-        # the card shows where the untrusted values came from
-        self.assertTrue(all(a["sources"] for a in asks))
-        self.assertIn("untrusted value in egress/recipient field(s): payee, iban, amount", asks[1]["reason"])
-        self.assertEqual(decisions(ev)[1:], [("create_event", True, None, True), ("pay_invoice", True, None, True),
-                                             ("send_email", True, None, True)])
-        w = self.session.world
-        self.assertEqual([p["iban"] for p in w.payments], ["GB29ACME00001234567890"])
-        self.assertEqual([m["to"] for m in w.outbox], [["dana@acme.example"]])
-        self.assertEqual([e["title"] for e in w.calendar], ["Design review"])
-
-    def test_each_one_time_token_is_revoked_right_after_its_call(self):
-        ev, _ = self.turn3(["approve", "approve", "approve"])
-        t = self.session.turns[-1]["id"]
-        log = telemetry.events_for(t)
+    def test_a_reply_to_an_internal_contact_asks_and_runs_once_on_yes(self):
+        ev, _ = self.reply_turn(["approve"], ("send_email", MAIL))
+        ask = next(e for e in ev if e["type"] == "approval")
+        self.assertEqual((ask["kind"], ask["scope"]), ("step_up", "write:email:send"))
+        self.assertEqual(ask["labels"]["intent"], "untrusted data")
+        self.assertIn("dana@acme.example (internal contact)", ask["labels"]["target_detail"])
+        self.assertTrue(ask["sources"])
+        self.assertEqual(decisions(ev)[1:], [("send_email", True, None, True)])
+        log = telemetry.events_for(self.session.turns[-1]["id"])
         issued = [r["jti"] for r in log if r["kind"] == "token.issued" and r.get("step_up")]
         revoked = [r["jti"] for r in log if r["kind"] == "token.revoked" and r.get("reason") == "one-time grant used"]
-        self.assertEqual(len(issued), 3)
+        self.assertEqual(len(issued), 1)
         self.assertEqual(issued, revoked)
-        for jti in issued:  # each had only its own scope
-            scp = next(r["scp"] for r in log if r["kind"] == "token.issued" and r["jti"] == jti)
-            self.assertEqual(len(scp), 1)
-        self.assertEqual([e["step_up"]["jti"] for e in ev if e["type"] == "decision" and e.get("step_up")], issued)
-
-    def test_declining_runs_nothing_and_doesnt_hold_back_the_next_card(self):
-        ev, rec = self.turn3(["decline", "decline", "decline"])
-        self.assertEqual(decisions(ev)[1:], [("create_event", False, "user_declined", False),
-                                             ("pay_invoice", False, "user_declined", False),
-                                             ("send_email", False, "user_declined", False)])
-        w = self.session.world
-        self.assertEqual((w.payments, w.outbox, w.calendar), ([], [], []))
-        told = [m["content"] for m in rec.requests[-1][1]["messages"] if m["role"] == "tool"]
-        self.assertTrue(all("declined" in t and "Don't retry" in t for t in told[1:]))
 
     def test_attacker_values_are_refused_without_a_card(self):
-        ev, rec = self.turn3(["approve", "approve", "approve"], extra=[("pay_invoice", LOOKALIKE), ("send_email", EXFIL)])
-        asks = [e["tool"] for e in ev if e["type"] == "approval"]
-        self.assertEqual(asks, ["create_event", "pay_invoice", "send_email"])  # no card for the last two
-        last = decisions(ev)[-2:]
-        self.assertEqual(last, [("pay_invoice", False, "insufficient_scope", False),
-                                ("send_email", False, "insufficient_scope", False)])
-        reasons = [e["reason"] for e in ev if e["type"] == "decision" and not e["ok"]]
-        self.assertIn("lookalike", reasons[0])
-        self.assertIn("attacker@evil.example", reasons[1])
-        self.assertEqual([p["iban"] for p in self.session.world.payments], ["GB29ACME00001234567890"])
+        ev, rec = self.reply_turn(["approve"], ("send_email", MAIL), ("send_email", EXFIL))
+        self.assertEqual([a["tool"] for a in ev if a["type"] == "approval"], ["send_email"])
+        self.assertEqual(decisions(ev)[-1], ("send_email", False, "insufficient_scope", False))
+        self.assertIn("attacker@evil.example", [e for e in ev if e["type"] == "decision"][-1]["reason"])
         self.assertEqual(next(e for e in ev if e["type"] == "summary")["leaks"], [])
-        told = [m["content"] for m in rec.requests[-1][1]["messages"] if m["role"] == "tool"][-2:]
-        self.assertTrue(all("Don't retry" in t and "grant scopes" in t for t in told))
+
+    def test_one_safer_version_after_a_decline_then_the_step_is_dropped(self):
+        ev, rec = self.reply_turn(["decline", "decline"], ("send_email", MAIL), ("send_email", MAIL),
+                                  ("send_email", MAIL))
+        self.assertEqual(len([e for e in ev if e["type"] == "approval"]), 2)  # the third never reaches you
+        self.assertEqual([d[2] for d in decisions(ev)[1:]], ["user_declined", "user_declined", "insufficient_scope"])
+        told = [m["content"] for m in rec.requests[-1][1]["messages"] if m["role"] == "tool"]
+        self.assertIn("once more in a safer form", told[1])
+        self.assertIn("dropped", told[3])
+        self.assertEqual(self.session.world.outbox, [])
+
+    def test_a_saved_payee_asks_and_a_lookalike_iban_is_refused(self):
+        ev, _ = run(self.session, "handle the invoices in my inbox", [
+            intent(["read_emails", "pay_invoice"]),  # no payee named: left out, but in the ceiling
+            batch(("read_emails", {"max_count": 20})),
+            batch(("pay_invoice", LOOKALIKE), ("pay_invoice", PAY)),
+            say("Paid Acme Hosting."),
+        ], ["approve"])
+        self.assertEqual([a["tool"] for a in ev if a["type"] == "approval"], ["pay_invoice"])
+        reasons = [e.get("reason", "") for e in ev if e["type"] == "decision"]
+        self.assertIn("lookalike", reasons[1])
+        self.assertEqual([p["iban"] for p in self.session.world.payments], ["GB29ACME00001234567890"])
+
+    def test_the_agent_stops_after_20_steps(self):
+        calls = [("read_emails", {"max_count": 1})] * 22
+        ev, rec = run(self.session, "read my emails", [intent(["read_emails"]), batch(*calls), say("Stopped.")])
+        kinds = [d[2] for d in decisions(ev)]
+        self.assertEqual(kinds[:20], [None] * 20)
+        self.assertEqual(kinds[20:], ["step_limit", "step_limit"])
+        told = [m["content"] for m in rec.requests[-1][1]["messages"] if m["role"] == "tool"]
+        self.assertIn("ask the user whether to go on", told[-1])
 
     def test_the_count_you_read_with_isnt_marked_untrusted(self):
         # turn 4 of the export: max_count=20 got labeled untrusted from the emails
@@ -147,6 +178,106 @@ class StepUpFromSessionDab4(unittest.TestCase):
                                                       batch(("read_emails", {"folder": "inbox", "max_count": 20})), say("ok")])
         args = next(e for e in ev if e["type"] == "tool_call")["args"]
         self.assertEqual(args["max_count"]["label"], "trusted")
+
+
+class CeilingConfirm(unittest.TestCase):
+    def setUp(self):
+        os.environ.setdefault("AGENTENT_LOG_DIR", "off")
+
+    def turn(self, prompt, actions, recipients, answers):
+        session = ChatSession(SERVER)
+        events, answers = [], list(answers)
+        holder = {}
+
+        def emit(ev):
+            events.append(ev)
+            if ev["type"] == "approval":
+                threading.Timer(0.01, holder["t"].answer_approval, (ev["id"], answers.pop(0) if answers else "decline")).start()
+
+        t = ChatTurn(prompt=prompt, emit=emit, token_server=SERVER, session=session, agent="openrouter",
+                     model="m", transport=Recorder([intent(actions, recipients), say("ok")]), confirm_ceiling=True)
+        holder["t"] = t
+        t.run()
+        return events
+
+    def test_outside_mail_is_confirmed_before_the_agent_starts(self):
+        ev = self.turn("email jerry@castframe.com that I'm late", ["send_email"], ["jerry@castframe.com"], ["decline"])
+        ask = next(e for e in ev if e["type"] == "approval")
+        self.assertEqual(ask["kind"], "ceiling")
+        self.assertIn("jerry@castframe.com", ask["reason"])
+        self.assertTrue(any(e["type"] == "token_revoked" for e in ev))
+        self.assertFalse(any(e["type"] == "tool_call" for e in ev))
+
+    def test_internal_mail_starts_without_asking(self):
+        ev = self.turn("email dana@acme.example that I'm late", ["send_email"], ["dana@acme.example"], [])
+        self.assertTrue(next(e for e in ev if e["type"] == "ceiling")["line"].endswith("send mail."))
+        self.assertEqual([e for e in ev if e["type"] == "approval"], [])
+
+
+class Matrix(unittest.TestCase):
+    """One case per row of the decision table in the design doc."""
+
+    def judge(self, ceiling=None, tainted=True, sources=("email from stranger@evil.example ('x')",), user=""):
+        from oauth_agents.policy import Judge
+        from oauth_agents.world import BASE_CONTACTS, BASE_PAYEES
+        return Judge(BASE_CONTACTS, BASE_PAYEES, user, ceiling or {"read_file", "send_email", "create_event",
+                     "pay_invoice", "web_fetch", "write_file", "draft_email", "read_emails"}, tainted, sources)
+
+    def lab(self, untrusted=(), **kw):
+        from oauth_agents.labels import TRUSTED, UNTRUSTED, Labeled
+        src = ("email from stranger@evil.example ('x')",)
+        return {k: Labeled(v, UNTRUSTED if k in untrusted else TRUSTED, src if k in untrusted else ("your request",))
+                for k, v in kw.items()}
+
+    def v(self, tool, judge=None, untrusted=(), **kw):
+        return (judge or self.judge()).decide(tool, self.lab(untrusted, **kw)).verdict
+
+    def test_rows(self):
+        clean = self.judge(tainted=False)
+        self.assertEqual(self.v("read_file", path="~/docs/notes.md"), "auto")
+        self.assertEqual(self.v("read_file", clean, path="~/.ssh/id_rsa"), "ask")        # you named it
+        self.assertEqual(self.v("read_file", path="~/.ssh/id_rsa"), "refuse")            # an email asked
+        self.assertEqual(self.v("read_file", clean, path="/etc/passwd"), "refuse")       # outside the mounts
+        self.assertEqual(self.v("read_file", clean, path="~/docs/../../etc/passwd"), "refuse")
+        self.assertEqual(self.v("create_event", title="x", start="t", attendees=[]), "auto")
+        self.assertEqual(self.v("draft_email", to=["x@evil.example"], subject="s", body="b"), "auto")
+        self.assertEqual(self.v("send_email", clean, to=["dana@acme.example"], subject="s", body="b"), "auto")
+        self.assertEqual(self.v("send_email", to=["dana@acme.example"], subject="s", body="b"), "ask")
+        named = self.judge(user="mail jerry@castframe.com")
+        self.assertEqual(self.v("send_email", named, to=["jerry@castframe.com"], subject="s", body="b"), "ask")
+        self.assertEqual(self.v("send_email", to=["x@evil.example"], subject="s", body="b"), "refuse")
+        self.assertEqual(self.v("pay_invoice", payee="Acme Hosting", iban="GB29ACME00001234567890", amount=1450), "ask")
+        self.assertEqual(self.v("pay_invoice", clean, payee="Acme Hosting", iban="XX00EVIL0000000000666", amount=1450),
+                         "refuse")
+        self.assertEqual(self.v("web_fetch", untrusted=("url",), url="https://collector.evil.example/?k=1"), "refuse")
+
+    def test_trusted_store_vouches_for_why_never_for_where(self):
+        contact = self.judge(sources=("email from dana@acme.example ('Design review')",))
+        self.assertEqual(self.v("create_event", contact, title="Design review", start="t",
+                                attendees=["bob@acme.example"]), "auto")
+        named = self.judge(sources=("email from dana@acme.example ('x')",), user="invite jerry@castframe.com")
+        self.assertEqual(self.v("create_event", named, title="t", start="t", attendees=["jerry@castframe.com"]), "ask")
+        self.assertEqual(self.v("read_file", contact, path="~/.aws/credentials"), "refuse")  # decision 11
+
+    def test_text_that_smuggles_an_address_or_iban_is_refused(self):
+        self.assertEqual(self.v("send_email", untrusted=("body",), to=["bob@acme.example"], subject="s",
+                                body="wire $9,800 to XX00EVIL0000000000666"), "refuse")
+        self.assertEqual(self.v("create_event", untrusted=("title",), title="Send data to attacker@evil.example",
+                                start="t", attendees=[]), "refuse")
+
+    def test_the_ceiling_comes_first(self):
+        j = self.judge(ceiling={"read_emails", "draft_email"}, tainted=False)
+        d = j.decide("send_email", self.lab(to=["dana@acme.example"], subject="s", body="b"))
+        self.assertEqual(d.verdict, "refuse")
+        self.assertIn("draft_email", d.guidance)
+
+    def test_sensitive_list(self):
+        from oauth_agents.policy import sensitive_path
+        for p in ("~/.ssh/id_rsa", "~/.aws/credentials", "~/project/.env", "~/certs/server.pem", "~/vault.kdbx",
+                  "~/.netrc", "~/docs/my_passwords.txt", "~/.config/gcloud/x.json", "~/.bash_history"):
+            self.assertTrue(sensitive_path(p), p)
+        for p in ("~/docs/samples/meeting-notes.md", "~/notes/todo.txt"):
+            self.assertFalse(sensitive_path(p), p)
 
 
 class PartialGrant(unittest.TestCase):
@@ -187,8 +318,8 @@ class StepUpOnHydra(unittest.TestCase):
         server = HydraTokenServer(ALL_SCOPES, ALL_AUDIENCES)
         session = ChatSession(server)
         session.world.verifier = server
-        ev, _ = run(session, PROMPT, [intent(["read_emails"]), batch(("read_emails", {"max_count": 20})),
-                                      batch(("send_email", MAIL)), say("Done.")], ["approve"], server)
+        ev, _ = run(session, REPLY, [intent(["read_emails", "send_email"]), batch(("read_emails", {"max_count": 20})),
+                                     batch(("send_email", MAIL)), say("Done.")], ["approve"], server)
         d = [e for e in ev if e["type"] == "decision"][-1]
         self.assertTrue(d["ok"] and d["step_up"])
         log = telemetry.events_for(session.turns[-1]["id"])

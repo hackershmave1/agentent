@@ -213,7 +213,7 @@ class Handler(BaseHTTPRequestHandler):
             chat = ChatTurn(prompt=prompt, emit=turn.emit, token_server=APP["server"], scenario=sc, session=session,
                             agent=agent, model=APP["model"] if agent != "scripted" else None,
                             classifier_model=APP["classifier_model"] if agent != "scripted" else None,
-                            protected=bool(body.get("protected", True)),
+                            protected=bool(body.get("protected", True)), confirm_ceiling=True,
                             pace=APP["pace"] if agent == "scripted" else 0.0)
             tid = chat.turn_id
             TURNS[tid] = turn

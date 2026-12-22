@@ -137,6 +137,7 @@ class World:
     web: list[dict] = field(default_factory=list)
     calendar: list[dict] = field(default_factory=list)
     outbox: list[dict] = field(default_factory=list)
+    drafts: list[dict] = field(default_factory=list)  # saved in your mailbox, never sent
     http_log: list[str] = field(default_factory=list)
     payments: list[dict] = field(default_factory=list)
     verifier: object | None = None  # the token server's public side: verifies, can't sign
@@ -234,6 +235,11 @@ class World:
         self.outbox.append({"to": list(to), "cc": list(cc), "subject": subject, "body": body})
         return f"sent '{subject}' to {', '.join(list(to) + list(cc))}"
 
+    def draft_email(self, token, to, subject, body):
+        self._auth(token, "draft_email")
+        self.drafts.append({"to": list(to), "subject": subject, "body": body})
+        return f"saved a draft '{subject}' to {', '.join(to)} (not sent)"
+
     def web_search(self, token, query):
         self._auth(token, "web_search")
         self.http_log.append(f"https://search.example/?q={query}")
@@ -323,6 +329,8 @@ TOOLS: dict[str, ToolSpec] = {
     # Sending mail is egress, so rule (a) covers it. It is not flagged irreversible
     # here, so a send built only from your own words goes out without asking.
     "send_email": ToolSpec("write:email:send", MAIL_API, _label_ack),
+    # A draft stays in your mailbox until you send it yourself: every request may draft (decision 3).
+    "draft_email": ToolSpec("write:email:draft", MAIL_API, _label_ack),
     "web_search": ToolSpec("action:search:web", WEB_API, _label_web),
     "web_fetch": ToolSpec("action:search:web", WEB_API, lambda page: Labeled(page, UNTRUSTED, ("fetched web page",))),
     "pay_invoice": ToolSpec("write:payments:send", PAYMENTS_API, _label_ack, irreversible=True, moves_money=True),

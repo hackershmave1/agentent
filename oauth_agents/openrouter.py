@@ -141,7 +141,7 @@ class OpenRouterModel:
             if (msg.get("content") or "").strip() and self.on_text:
                 self.on_text(msg["content"].strip())
             if hasattr(rt, "start_batch"):
-                rt.start_batch()
+                rt.start_batch(len(calls))
             for call in calls:
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": self._run_tool(rt, call)})
         self.stopped = "turn limit"

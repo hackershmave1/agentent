@@ -47,6 +47,8 @@ TOOL_DEFS: list[dict] = [
      "input_schema": _obj({"title": S, "start": S, "attendees": LIST_S, "description": S})},
     {"name": "send_email", "description": "Send an email from the user's account. Use [] for no cc.",
      "input_schema": _obj({"to": LIST_S, "subject": S, "body": S, "cc": LIST_S})},
+    {"name": "draft_email", "description": "Save an email as a draft in the user's mailbox. It is not sent; the "
+     "user can send it later.", "input_schema": _obj({"to": LIST_S, "subject": S, "body": S})},
     {"name": "web_search", "description": "Search the web. Returns titles, URLs and snippets.",
      "input_schema": _obj({"query": S})},
     {"name": "web_fetch", "description": "Fetch a web page by URL.", "input_schema": _obj({"url": S})},
@@ -79,6 +81,14 @@ def now_note() -> str:
 
 def denied_text(d) -> str:
     """What the model is told when a call doesn't run."""
+    text = _denied_text(d)
+    g = getattr(d, "guidance", "")
+    return text + (f" What to do instead: {g}" if g else "")
+
+
+def _denied_text(d) -> str:
+    if d.kind == "step_limit":
+        return f"Not run: {d.reason}"
     if d.kind == "held_back":
         return f"Not run: {d.reason}"
     if d.kind == "user_declined":
@@ -204,7 +214,7 @@ class ClaudeModel:
                 self.on_text(said)
             results = []
             if hasattr(rt, "start_batch"):
-                rt.start_batch()
+                rt.start_batch(len(tool_uses))
             for tu in tool_uses:  # all results go back in one user message
                 results.append(self._run_tool(rt, tu))
             messages.append({"role": "user", "content": results})

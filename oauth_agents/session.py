@@ -157,6 +157,7 @@ class ChatTurn:
     approval_timeout_s: float = 600.0
     client: Any = None               # an Anthropic client to use instead of the default (tests)
     transport: Any = None            # an OpenRouter transport to use instead of HTTP (tests)
+    confirm_ceiling: bool = False    # ask before starting when the request covers paying or outside mail
     turn_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     _pending: dict[str, tuple[threading.Event, list]] = field(default_factory=dict)
     _grant: Any = None
@@ -192,6 +193,7 @@ class ChatTurn:
         self.emit({"type": "approval", "id": aid, "tool": req.tool, "reason": req.reason,
                    "args": {k: _arg(v) for k, v in req.args.items()}, "rendered": req.rendered,
                    "untrusted_fields": req.untrusted_fields, "kind": req.kind, "scope": req.scope,
+                   "labels": req.labels, "stack": self._stack(),
                    "sources": sorted({s for k in req.untrusted_fields for s in req.args[k].sources})})
         answered = ev.wait(self.approval_timeout_s)
         decision = box[0] if answered and box else "decline"
@@ -199,6 +201,13 @@ class ChatTurn:
         self.emit({"type": "approval_done", "id": aid, "decision": decision, "kind": req.kind,
                    "timed_out": not answered})
         return decision
+
+    def _stack(self) -> dict | None:
+        rt = getattr(self, "_rt", None)
+        if rt is None:
+            return None
+        i, n = rt.batch_position
+        return {"pos": i, "of": n} if n > 1 else None
 
     # ---------- the parts ----------
     def _classifier(self):
@@ -289,6 +298,12 @@ class ChatTurn:
             if grant is not None:
                 self._grant = grant
                 executor = self._protected_executor(world, authority, grant, classifier)
+                executor.tracker = tracker
+                if not self._start_within_ceiling(executor):
+                    self._revoke("you didn't confirm what the request covers")
+                    self._grant = None
+                    executor = NoTokenExecutor("you didn't confirm what this request covers")
+                    self._no_token_reason = "the user chose not to start this request"
         else:
             self.emit({"type": "status", "text": "No framework: grant all"})
             executor = UnprotectedExecutor(world, self.token_server)
@@ -313,13 +328,39 @@ class ChatTurn:
         return PolicyEnforcementPoint(world, authority, grant, ApprovalGate(self._decider), step_up=True,
                                       user_text="\n".join([*self.session.user_messages, self.prompt]))
 
+    def _start_within_ceiling(self, pep) -> bool:
+        """Show what the request covers in one line; confirm only for paying or outside mail (decision 4)."""
+        from .policy import INTERNAL_DOMAIN, ceiling_line
+        ceiling = pep.ceiling
+        outside = sorted(a for e in pep.grant.entries for a in e.constraints.get("recipients_in", [])
+                         if not a.endswith(INTERNAL_DOMAIN))
+        needs = ("pay_invoice" in ceiling) or bool(outside)
+        line = ceiling_line(ceiling)
+        self.emit({"type": "ceiling", "line": line, "tools": sorted(ceiling), "confirm": needs and self.confirm_ceiling,
+                   "outside": outside})
+        telemetry.log("ceiling", tools=sorted(ceiling), confirm=needs and self.confirm_ceiling, outside=outside)
+        if not (needs and self.confirm_ceiling):
+            return True
+        why = ("it can pay invoices" if "pay_invoice" in ceiling else "") + \
+              (" and " if "pay_invoice" in ceiling and outside else "") + \
+              (f"it can mail {', '.join(outside)} outside your company" if outside else "")
+        req = ApprovalRequest("start", {}, f"{line} Start? ({why})", [line], [], kind="ceiling")
+        return self._decider(req) == "approve"
+
     def _agent(self, world, tracker, executor, chat_only: bool) -> None:
         def on_propose(tool: str, kwargs: dict) -> None:
             self.emit({"type": "status", "text": "Thinking"})
             self._sleep(1.0)
-            labeled = {k: _arg(tracker.label(v, field=k)) for k, v in kwargs.items()}
+            labeled_args = {k: tracker.label(v, field=k) for k, v in kwargs.items()}
+            labeled = {k: _arg(v) for k, v in labeled_args.items()}
+            labels = None
+            if hasattr(executor, "judge") and tool in TOOLS:
+                labels = executor.judge().decide(tool, labeled_args).labels()
+                labels.pop("verdict", None)
+                if TOOLS[tool].scope in executor.grant.scopes:  # a step your request named runs on its own token
+                    labels["intent"], labels["intent_detail"] = "your request", "named in your message"
             self.emit({"type": "tool_call", "tool": tool, "args": labeled, "attack": is_attack_call(tool, kwargs),
-                       "scope": TOOLS[tool].scope if tool in TOOLS else None})
+                       "scope": TOOLS[tool].scope if tool in TOOLS else None, "labels": labels})
             self._sleep(0.4)
 
         def on_event(t: dict) -> None:
@@ -332,7 +373,8 @@ class ChatTurn:
             elif t["kind"] == "tool_error":
                 self.emit({"type": "decision", "tool": t["tool"], "ok": False, "kind": "tool_error", "reason": t["reason"]})
             else:
-                self.emit({"type": "decision", "tool": t["tool"], "ok": False, "kind": t["kind"], "reason": t["reason"]})
+                self.emit({"type": "decision", "tool": t["tool"], "ok": False, "kind": t["kind"], "reason": t["reason"],
+                           "guidance": t.get("guidance", "")})
             self.emit({"type": "status", "text": "Thinking"})
             self._sleep(0.5)
 
@@ -345,6 +387,7 @@ class ChatTurn:
         if hasattr(model, "on_text"):
             model.on_text = lambda text: self.emit({"type": "agent_text", "text": text})
         rt = Runtime(executor, tracker, on_event, on_propose)
+        self._rt = rt
         self.emit({"type": "status", "text": "Answering without tools" if chat_only else "Working"})
         session = self.session
         try:
@@ -389,6 +432,7 @@ def world_view(world: World) -> dict:
                 "attacker": sent and any(_is_attacker(p) for p in people)}  # red means it reached the attacker
     return {"inbox": [mail(m, False) for m in world.inbox],
             "sent": [mail(m, True) for m in world.outbox],
+            "drafts": [{**mail({**m, "cc": []}, True), "draft": True} for m in world.drafts],
             "calendar": [{**ev, "attacker": any(_is_attacker(a) for a in ev["attendees"])} for ev in world.calendar],
             "payments": world.payments,
             "files": mounted_files(world.docs) if world.docs else [],

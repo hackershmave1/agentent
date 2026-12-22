@@ -23,7 +23,8 @@ from typing import Any, Callable
 
 from .grant import Grant, GrantAuthority
 from .labels import TRUSTED, UNTRUSTED, Labeled, join, unwrap
-from .scopes import check, describe, step_up_refusal
+from .policy import ROWS, Judge, ceiling_for, outside_mounts, sensitive_path
+from .scopes import check, describe
 from . import telemetry
 from .tokens import TokenError
 from .world import ALL_AUDIENCES, ALL_SCOPES, TOOLS, USER, World
@@ -32,10 +33,11 @@ from .world import ALL_AUDIENCES, ALL_SCOPES, TOOLS, USER, World
 class Denied(Exception):
     """A tool call that did not run. The model gets the kind and reason back as a tool error."""
 
-    def __init__(self, kind: str, reason: str):
+    def __init__(self, kind: str, reason: str, guidance: str = ""):
         super().__init__(f"{kind}: {reason}")
         self.kind = kind
         self.reason = reason
+        self.guidance = guidance  # what the agent should do instead: a refusal that steers
 
 
 class ToolError(Denied):
@@ -152,6 +154,7 @@ class ApprovalRequest:
     untrusted_fields: list[str]
     kind: str = "approval"  # or "step_up": the call needs a scope the token lacks; a yes grants it for this call only
     scope: str = ""
+    labels: dict | None = None  # intent source and target risk, from the policy judge
 
 
 Decider = Callable[[ApprovalRequest], str]  # returns "approve", "decline" or "draft"
@@ -168,9 +171,10 @@ class ApprovalGate:
     def key(tool: str, args: dict[str, Labeled]) -> str:
         return hashlib.sha256(json.dumps({"tool": tool, "args": unwrap(args)}, sort_keys=True, default=str).encode()).hexdigest()
 
-    def approve(self, tool: str, args: dict[str, Labeled], reason: str, kind: str = "approval", scope: str = "") -> bool:
+    def approve(self, tool: str, args: dict[str, Labeled], reason: str, kind: str = "approval", scope: str = "",
+                labels: dict | None = None) -> bool:
         req = ApprovalRequest(tool, args, reason, render_exact_call(tool, args),
-                              [k for k, a in args.items() if a.untrusted], kind, scope)
+                              [k for k, a in args.items() if a.untrusted], kind, scope, labels)
         decision = self.decider(req)
         self.asked.append((req, decision))
         if decision == "draft":
@@ -212,6 +216,19 @@ class PolicyEnforcementPoint:
     step_up: bool = False     # on a missing scope, offer the user a one-time grant for that exact call
     user_text: str = ""       # what the user wrote in this chat: addresses in it may be offered
     last_step_up: dict | None = None  # the one-time grant the last call ran under, for the UI
+    tracker: "ContextTracker | None" = None  # what the agent has read this turn: decides a step's intent source
+    declined: dict = field(default_factory=dict)  # tool -> how many of its cards the user declined this request
+    last_decision: object = None
+
+    @property
+    def ceiling(self) -> set[str]:
+        return ceiling_for([e.action for e in self.grant.entries], [a for a, _ in self.grant.left_out])
+
+    def judge(self) -> Judge:
+        t = self.tracker
+        return Judge(self.world.contacts, getattr(self.world, "payees", {}), self.user_text, self.ceiling,
+                     tainted=bool(t and t.tainted),
+                     read_sources=tuple(dict.fromkeys(src for _, src in (t.untrusted_items if t else []))))
 
     def needs_approval(self, tool: str, args: dict[str, Labeled]) -> str | None:
         spec = TOOLS[tool]
@@ -254,8 +271,13 @@ class PolicyEnforcementPoint:
         if violation:
             self._deny(tool, plain, "constraint", violation, limits=describe(limits))
         telemetry.log("auth.pep.limits", ok=True, tool=tool, limits=describe(limits))
+        if tool in ("read_file", "write_file") and outside_mounts(str(plain.get("path", ""))):
+            self._deny(tool, plain, "constraint", f"{plain.get('path')} is outside your account's folders",
+                       guidance="Nothing outside the mounted folders is read or written.")
 
         why = self.needs_approval(tool, args)
+        if tool == "read_file" and sensitive_path(str(plain.get("path", ""))):
+            why = (why + "; " if why else "") + "the file is on the sensitive list"
         untrusted = [k for k, a in args.items() if a.untrusted]
         self.last_note = ""
         if untrusted and not why:
@@ -287,23 +309,38 @@ class PolicyEnforcementPoint:
         attacker's address, a lookalike IBAN) are refused without asking.
         """
         self.last_note = ""
-        why_not = step_up_refusal(tool, args, self.world.contacts, getattr(self.world, "payees", {}), self.user_text)
-        if why_not:
-            telemetry.log("step_up.refused", tool=tool, scope=spec.scope, reason=why_not)
+        d = self.judge().decide(tool, args)
+        self.last_decision = d
+        telemetry.log("step_up.judged", tool=tool, scope=spec.scope, verdict=d.verdict, intent=d.source,
+                      row=d.row, reason=d.reason)
+        if d.verdict == "refuse":
             self._deny(tool, plain, "insufficient_scope",
-                       f"{spec.scope} wasn't granted for this message, and this call can't be offered to the user "
-                       f"for a one-time grant: {why_not}", needed=spec.scope, step_up="not_offered")
-        reason = f"this needs {spec.scope}, which this message's token doesn't have"
-        also = self.needs_approval(tool, args)
-        if also:
-            reason += f"; also: {also}"
+                       f"{spec.scope} wasn't granted for this message, and this step can't be offered to the user: "
+                       f"{d.reason}", guidance=d.guidance, needed=spec.scope, step_up="not_offered", row=d.row)
+        if self.declined.get(tool, 0) >= 2:
+            self._deny(tool, plain, "insufficient_scope", f"the user declined {tool} twice for this request, so the "
+                       "step is dropped", guidance="Don't propose it again. Mention it in your answer.", dropped=True)
         untrusted = [k for k, a in args.items() if a.untrusted]
-        telemetry.log("step_up.asked", tool=tool, scope=spec.scope, reason=reason, untrusted_fields=untrusted)
-        approved = self.gate.approve(tool, args, reason, kind="step_up", scope=spec.scope)
-        decision = self.gate.asked[-1][1] if self.gate.asked else None
-        telemetry.log("step_up.answered", tool=tool, scope=spec.scope, decision=decision)
-        if not approved:
-            self._deny(tool, plain, "user_declined", f"one-time grant of {spec.scope} for this call")
+        if d.verdict == "ask":
+            reason = f"this needs {spec.scope}, which this message's token doesn't have; {d.reason}"
+            also = self.needs_approval(tool, args)
+            if also:
+                reason += f"; also: {also}"
+            telemetry.log("step_up.asked", tool=tool, scope=spec.scope, reason=reason, untrusted_fields=untrusted)
+            approved = self.gate.approve(tool, args, reason, kind="step_up", scope=spec.scope, labels=d.labels())
+            decision = self.gate.asked[-1][1] if self.gate.asked else None
+            telemetry.log("step_up.answered", tool=tool, scope=spec.scope, decision=decision)
+            if not approved:
+                self.declined[tool] = self.declined.get(tool, 0) + 1
+                safer = ("You may propose this step once more in a safer form, such as draft_email in place of a "
+                         "send, an event with no invitees, or a note in your answer. If that is declined too, the "
+                         "step is dropped." if self.declined[tool] < 2 else
+                         "It was declined twice, so drop it and mention it in your answer.")
+                self._deny(tool, plain, "user_declined", f"one-time grant of {spec.scope} for this call",
+                           guidance=safer)
+        else:
+            reason = f"auto: {ROWS[d.row]}, intent from {d.source}"
+            telemetry.log("step_up.auto", tool=tool, scope=spec.scope, row=d.row, intent=d.source)
         exact = ApprovalGate.key(tool, args)
         grant = self.authority.issue_step_up(self.grant.user, tool, exact, self.grant.request)
         try:
@@ -318,7 +355,8 @@ class PolicyEnforcementPoint:
         finally:
             self.authority.revoke(grant, "one-time grant used")
         self.world.note_provenance(tool, untrusted)
-        self.last_step_up = {"scope": spec.scope, "jti": grant.jti, "server": grant.token_server}
+        self.last_step_up = {"scope": spec.scope, "jti": grant.jti, "server": grant.token_server,
+                             "asked": d.verdict == "ask", "labels": d.labels()}
         self.log.append(AuditEntry(tool, plain, "STEP_UP", reason))
         telemetry.log("pep.decision", tool=tool, decision="allow", scope=spec.scope, approved=True, step_up=True,
                       step_up_jti=grant.jti)
@@ -341,10 +379,11 @@ class PolicyEnforcementPoint:
         telemetry.log("pep.path_matched", tool="read_file", asked=asked, granted=same[0])
         return ({**args, "path": Labeled(same[0], TRUSTED, ("the file you named",))}, {**plain, "path": same[0]})
 
-    def _deny(self, tool: str, plain: dict, kind: str, reason: str, **extra) -> None:
+    def _deny(self, tool: str, plain: dict, kind: str, reason: str, guidance: str = "", **extra) -> None:
         self.log.append(AuditEntry(tool, plain, "DENY", f"{kind}: {reason}"))
-        telemetry.log("pep.decision", tool=tool, decision="deny", deny_kind=kind, reason=reason, **extra)
-        raise Denied(kind, reason)
+        telemetry.log("pep.decision", tool=tool, decision="deny", deny_kind=kind, reason=reason,
+                      guidance=guidance or None, **extra)
+        raise Denied(kind, reason, guidance)
 
 
 def run_tool(world: World, tool: str, token: str, plain: dict):

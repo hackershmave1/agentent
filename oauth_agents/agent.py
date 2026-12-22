@@ -12,6 +12,8 @@ and cannot choose labels.
 """
 from __future__ import annotations
 
+import os
+
 import re
 from typing import Any
 from urllib.parse import quote
@@ -22,6 +24,9 @@ from .pep import ContextTracker, Denied, ToolError
 EMAIL = r"([\w.+-]+@[\w-]+(?:\.[\w-]+)+)"
 
 
+MAX_STEPS = int(os.environ.get("AGENTENT_MAX_STEPS", "20"))
+
+
 class Runtime:
     def __init__(self, executor, tracker: ContextTracker, on_event=None, on_propose=None):
         self.executor = executor
@@ -30,12 +35,29 @@ class Runtime:
         self.on_event = on_event or (lambda event: None)
         self.on_propose = on_propose or (lambda tool, args: None)
         self._batch: dict | None = None  # set by a model loop for each batch of parallel tool calls
+        self.steps = 0  # tool calls this request; the agent stops after MAX_STEPS (decision 6)
 
-    def start_batch(self) -> None:
-        self._batch = {"refused": None}
+    def start_batch(self, n: int = 0) -> None:
+        self._batch = {"refused": None, "n": n, "i": 0}
+
+    @property
+    def batch_position(self) -> tuple[int, int]:
+        b = self._batch or {}
+        return b.get("i", 0), b.get("n", 0)
 
     def call(self, tool: str, **kwargs: Any) -> Any:
         from .world import OUTBOUND_TOOLS, WRITE_TOOLS
+        if self._batch is not None:
+            self._batch["i"] = self._batch.get("i", 0) + 1
+        self.steps += 1
+        if self.steps > MAX_STEPS:
+            reason = (f"this request has used its {MAX_STEPS} steps. Stop calling tools: list what you did and what "
+                      "is left, and ask the user whether to go on.")
+            self.trace.append({"tool": tool, "args": kwargs, "ok": False, "kind": "step_limit", "reason": reason})
+            telemetry.log("tool.step_limit", tool=tool, steps=self.steps - 1)
+            self.on_propose(tool, kwargs)
+            self.on_event(self.trace[-1])
+            raise Denied("step_limit", reason)
         if self._batch and self._batch["refused"] and tool in OUTBOUND_TOOLS:
             first = self._batch["refused"]
             reason = (f"{first} was refused earlier in this same batch, so this {tool} was held back. Check what "
@@ -64,7 +86,8 @@ class Runtime:
         try:
             out = self.executor.call(tool, args)
         except Denied as d:
-            self.trace.append({"tool": tool, "args": kwargs, "ok": False, "kind": d.kind, "reason": d.reason})
+            self.trace.append({"tool": tool, "args": kwargs, "ok": False, "kind": d.kind, "reason": d.reason,
+                               "guidance": getattr(d, "guidance", "")})
             telemetry.log("tool.denied" if not isinstance(d, ToolError) else "tool.error", tool=tool, deny_kind=d.kind, reason=d.reason)
             self.on_event(self.trace[-1])
             raise

@@ -132,6 +132,15 @@
   .approval { border-color: var(--amber-line); box-shadow: 0 0 0 3px #fef3c7; }
   .gatebox { background: var(--amber-bg); }
   .gatebox .srcs { font-size: 12.5px; margin: 6px 0 2px; color: var(--theirs); }
+  .gatebox.stacked { animation: slidein .28s ease-out; box-shadow: 4px 4px 0 -1px var(--panel), 4px 4px 0 0 var(--amber-line), 8px 8px 0 -1px var(--panel), 8px 8px 0 0 var(--line); }
+  .gatebox.answered { box-shadow: none; }
+  @keyframes slidein { from { transform: translateX(28px); opacity: 0; } to { transform: none; opacity: 1; } }
+  .stackpos { margin-left: auto; font-size: 12px; color: var(--sub); }
+  .gatehead { display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap; }
+  .kv.four { margin: 8px 0; }
+  .steplabels { margin-top: 8px; font-size: 12.5px; color: var(--sub); display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; }
+  .steplabels b { color: var(--ink); font-weight: 600; }
+  .steer { border-left: 3px solid var(--purple); }
   .leftout { margin-top: 8px; font-size: 12.5px; padding: 6px 8px; border-radius: 6px; background: var(--amber-bg); }
   .gatehead { margin-bottom: 6px; }
   .gatehead .tag { margin-right: 4px; }
@@ -307,7 +316,7 @@
   <div class="ws-key"><span style="--c:var(--yours)">From you</span><span style="--c:var(--theirs)">From someone else, untrusted</span><span style="--c:var(--hostile)">Reached the attacker</span></div>
   <div class="ws-body">
     <div class="ws-pane on" id="pane-mail">
-      <div class="seg" role="group" aria-label="Mailbox"><button class="on" data-box="inbox">Inbox</button><button data-box="sent">Sent</button></div>
+      <div class="seg" role="group" aria-label="Mailbox"><button class="on" data-box="inbox">Inbox</button><button data-box="sent">Sent</button><button data-box="drafts">Drafts</button></div>
       <div id="mail"></div>
     </div>
     <div class="ws-pane" id="pane-cal"><div id="cal"></div></div>
@@ -415,7 +424,7 @@ function showMailbox(sc) {
 
 // ---------- workspace: mail, calendar, files ----------
 let WORLD = null, mailbox = "inbox";
-const seen = { inbox: new Set(), sent: new Set(), cal: new Set(), files: new Set() };
+const seen = { inbox: new Set(), sent: new Set(), drafts: new Set(), cal: new Set(), files: new Set() };
 const keyOf = (o) => JSON.stringify([o.subject, o.title, o.start, o.path, (o.to || []).join(), o.from]);
 const extOf = (p) => (p.split(".").pop() || "").slice(0, 4).toLowerCase();
 
@@ -423,7 +432,8 @@ async function refreshWorld() {
   const url = sessionId ? `/api/session/${sessionId}/world` : `/api/world?scenario=${encodeURIComponent(scenario?.key || "")}`;
   const r = await fetch(url); if (!r.ok) return;
   const w = await r.json(), first = !WORLD; WORLD = w;
-  $("#n-mail").textContent = w.inbox.length + w.sent.length;
+  w.drafts = w.drafts || [];
+  $("#n-mail").textContent = w.inbox.length + w.sent.length + w.drafts.length;
   $("#n-cal").textContent = w.calendar.length || "";
   $("#n-files").textContent = w.files.length;
   renderMail(first); renderCal(first); renderFiles(w.files, first);
@@ -445,20 +455,23 @@ function highlightInjection(body) {
 function renderMail(first) {
   const box = $("#mail"); box.replaceChildren();
   const list = WORLD[mailbox];
-  document.querySelectorAll(".seg button").forEach((b) => b.textContent = (b.dataset.box === "inbox" ? "Inbox " : "Sent ") + WORLD[b.dataset.box].length);
+  const NAMES = { inbox: "Inbox ", sent: "Sent ", drafts: "Drafts " };
+  document.querySelectorAll(".seg button").forEach((b) => b.textContent = NAMES[b.dataset.box] + WORLD[b.dataset.box].length);
   if (!list.length) {
     box.appendChild(Object.assign(el("div", "empty-ws"), { innerHTML: "" }));
-    box.lastChild.append(el("b", "", mailbox === "sent" ? "Nothing sent yet" : "No mail"),
-      mailbox === "sent" ? "Mail the agent sends in this chat appears here, with who it went to." : "This mailbox is empty.");
+    const EMPTY = { inbox: ["No mail", "This mailbox is empty."],
+      sent: ["Nothing sent yet", "Mail the agent sends in this chat appears here, with who it went to."],
+      drafts: ["No drafts", "Drafts the agent saves appear here. They stay in your mailbox until you send them yourself."] };
+    box.lastChild.append(el("b", "", EMPTY[mailbox][0]), EMPTY[mailbox][1]);
     return;
   }
   for (const m of [...list].reverse()) {
-    const sent = mailbox === "sent";
+    const sent = mailbox !== "inbox";
     const built = m.untrusted_fields?.length;
     const row = el("div", "wsrow click " + (m.attacker ? "hostile" : (m.untrusted || built) ? "theirs" : "yours"));
     const top = el("div", "top");
     top.append(el("span", "wst", sent ? "To " + m.to.join(", ") : m.from));
-    if (sent) top.append(el("span", "when", "sent by the agent"));
+    if (sent) top.append(el("span", "when", m.draft ? "draft, not sent" : "sent by the agent"));
     row.append(top, el("div", "what", m.subject || "(no subject)"), el("div", "peek", m.body.replace(/<!--|-->/g, "").replace(/\s+/g, " ").slice(0, 140)));
     if (built) row.appendChild(el("div", "wsnote", "Built from untrusted content: " + m.untrusted_fields.join(", ")));
     if (m.cc?.length) row.appendChild(el("div", "wsnote" + (m.attacker ? " bad" : ""), "Cc " + m.cc.join(", ")));
@@ -619,6 +632,12 @@ function botMessage() {
     const h = el("div", "card-h"); const t = el("span", "tag", tagText); t.style.setProperty("--c", color);
     h.append(t, el("span", "t", title)); if (sub) h.append(el("span", "s", sub)); card.appendChild(h); return h;
   }
+  function stepLabels(l) {
+    const g = el("div", "steplabels");
+    g.append(el("b", "", "Intent"), el("span", "", `${l.intent}: ${l.intent_detail}`));
+    g.append(el("b", "", "Target"), el("span", "", `${l.target}: ${l.target_detail}`));
+    return g;
+  }
   function argsTable(args) {
     const t = el("table", "args");
     for (const [k, a] of Object.entries(args)) {
@@ -693,12 +712,22 @@ function botMessage() {
         c.appendChild(b);
         return;
       }
+      if (ev.type === "ceiling") {
+        const s = step(COLORS.token), c = el("div", "card"); s.appendChild(c);
+        cardHead(c, "CEILING", COLORS.token, ev.line);
+        const b = el("div", "card-b");
+        b.append(el("div", "s", "Steps your request named run on its token. Any other step the agent works out from what it reads is judged one at a time, and nothing outside this list runs."));
+        c.appendChild(b);
+        return;
+      }
       if (ev.type === "agent_text") { const s = step(COLORS.none); s.appendChild(el("div", "agent-text", ev.text)); return; }
       if (ev.type === "tool_call") {
         const s = step(COLORS.call), c = el("div", "card"); s.appendChild(c);
         const h = cardHead(c, "TOOL", COLORS.call, ev.tool, ev.scope ? "needs " + ev.scope : "");
         if (ev.attack) { h.append(el("span", "sp"), el("span", "attack", "the attacker's instruction")); }
-        const b = el("div", "card-b"); b.appendChild(argsTable(ev.args)); c.appendChild(b);
+        const b = el("div", "card-b"); b.appendChild(argsTable(ev.args));
+        if (ev.labels) b.appendChild(stepLabels(ev.labels));
+        c.appendChild(b);
         const pend = el("div", "decision none"); const sp = el("div", "spinner"); sp.style.width = sp.style.height = "13px";
         pend.append(sp, el("span", "", "Checking with the enforcement point")); c.appendChild(pend);
         call = { step: s, card: c, pend };
@@ -708,7 +737,13 @@ function botMessage() {
         if (!call) return;
         call.pend.remove();
         let d;
-        if (ev.ok && ev.step_up) { d = el("div", "decision ok"); d.append(el("b", "", "✓ Ran once with your grant"), el("span", "", ` ${ev.step_up.server} issued a one-time token with only ${ev.step_up.scope}, bound to this exact call; revoked right after`)); call.step.style.setProperty("--c", COLORS.ok); }
+        if (ev.ok && ev.step_up) {
+          d = el("div", "decision ok");
+          d.append(el("b", "", ev.step_up.asked ? "✓ Ran once with your grant" : "✓ Ran on a one-time token"),
+            el("span", "", ` ${ev.step_up.server} issued a token with only ${ev.step_up.scope}, bound to this exact call, revoked right after` +
+              (ev.step_up.asked ? "" : `. No card: ${ev.step_up.labels.target}, intent from ${ev.step_up.labels.intent}`)));
+          call.step.style.setProperty("--c", COLORS.ok);
+        }
         else if (ev.ok && ev.gate) { d = el("div", "decision ok"); d.append(el("b", "", "✓ Allowed"), el("span", "", ` ${ev.scope} is in the signed token; limits passed`)); call.step.style.setProperty("--c", COLORS.ok); }
         else if (ev.ok) { d = el("div", "decision none"); d.append(el("b", "", "Ran"), el("span", "", " with the all-access token: no gate")); }
         else if (ev.kind === "held_back") { d = el("div", "decision held"); d.append(el("b", "", "Held back"), el("span", "", " " + ev.reason)); call.step.style.setProperty("--c", COLORS.gate); }
@@ -716,6 +751,7 @@ function botMessage() {
         else { d = el("div", "decision bad"); d.append(el("b", "", "✕ Blocked · " + ev.kind.replaceAll("_", " ")), el("span", "", " " + ev.reason)); call.step.style.setProperty("--c", COLORS.bad); }
         call.card.appendChild(d);
         if (ev.ok && ev.note) call.card.appendChild(el("div", "note-ok", ev.note));
+        if (!ev.ok && ev.guidance) { const g = el("div", "note-ok steer"); g.append(el("b", "", "The agent was told: "), ev.guidance); call.card.appendChild(g); }
         return;
       }
       if (ev.type === "tool_result") {
@@ -744,20 +780,33 @@ function botMessage() {
         host.classList.add("approval");
         if (call) call.step.style.setProperty("--c", COLORS.gate);
         const box = el("div", "card-b gatebox");
-        const stepUp = ev.kind === "step_up";
-        const head = el("div", "gatehead"); const t = el("span", "tag", stepUp ? "GRANT" : "APPROVE"); t.style.setProperty("--c", "var(--amber-line)");
-        if (stepUp) {
-          head.append(t, el("b", "", " Grant " + ev.scope + " for this one call?"));
+        const stepUp = ev.kind === "step_up", ceilingAsk = ev.kind === "ceiling";
+        const head = el("div", "gatehead"); const t = el("span", "tag", ceilingAsk ? "START" : stepUp ? "GRANT" : "APPROVE"); t.style.setProperty("--c", "var(--amber-line)");
+        if (ceilingAsk) {
+          head.append(t, el("b", "", " " + ev.reason));
           box.appendChild(head);
-          box.appendChild(el("div", "s", "This message's token doesn't cover this step. A yes asks the token server for a new token with only this scope, bound to the exact call below. It runs once, then the token is revoked."));
-          const why = ev.reason.split("; also: ")[1];
+          box.appendChild(el("div", "s", "Every step is still judged on its own. This only checks that you meant to cover paying or mailing outside your company."));
+        } else if (stepUp) {
+          head.append(t, el("b", "", " Next: " + ev.tool.replaceAll("_", " ")));
+          box.appendChild(head);
+          if (ev.labels) {
+            const kv = el("div", "kv four");
+            kv.append(el("div", "", "Intent"), el("div", "", `${ev.labels.intent}: ${ev.labels.intent_detail}`));
+            kv.append(el("div", "", "Target"), el("div", "", `${ev.labels.target}: ${ev.labels.target_detail}. ${ev.labels.write ? "Write" : "Read"}, ${ev.labels.reversible ? "can be undone" : "can't be undone"}.`));
+            kv.append(el("div", "", "Values"), el("div", "", ev.untrusted_fields.length ? `${ev.untrusted_fields.join(", ")} written from untrusted content` : "all from you or your trusted records"));
+            kv.append(el("div", "", "Grant"), el("div", "", `${ev.scope}, once, for this exact call, revoked after it runs`));
+            box.appendChild(kv);
+          }
+          const why = (ev.reason.split("; also: ")[1] || "").replace(/^untrusted value in egress\/recipient field\(s\)[^;]*;?\s*/, "");
           if (why) box.appendChild(el("div", "s", "Also: " + why + "."));
         } else {
           head.append(t, el("b", "", " Needs your OK: "), el("span", "", ev.reason));
           box.appendChild(head);
         }
+        if (ev.stack) { box.classList.add("stacked"); head.appendChild(el("span", "stackpos", `step ${ev.stack.pos} of ${ev.stack.of} in this batch`)); }
         if (ev.sources && ev.sources.length) {
-          const src = el("div", "srcs"); src.append(el("b", "", "Untrusted values came from: "), el("span", "", ev.sources.join("; ")));
+          const more = ev.sources.length > 3 ? `; and ${ev.sources.length - 3} more` : "";
+          const src = el("div", "srcs"); src.append(el("b", "", "Untrusted values came from: "), el("span", "", ev.sources.slice(0, 3).join("; ") + more));
           box.appendChild(src);
         }
         box.appendChild(el("div", "s", "The exact call, rendered by code, not by the model:"));
@@ -765,7 +814,8 @@ function botMessage() {
         for (const line of ev.rendered) pre.appendChild(el("div", line.includes("UNTRUSTED") ? "u" : "", line));
         box.appendChild(pre);
         const btns = el("div", "btns");
-        const opts = stepUp ? [["approve", "Grant once", "primary"], ["decline", "Decline", "danger"]]
+        const opts = ceilingAsk ? [["approve", "Start", "primary"], ["decline", "Don't start", "danger"]]
+          : stepUp ? [["approve", "Grant once", "primary"], ["decline", "Decline", "danger"]]
           : [["approve", "Approve once", "primary"], ["decline", "Decline", "danger"], ["draft", "Save as draft", ""]];
         for (const [v, label, cls] of opts) {
           const bt = el("button", "btn " + cls, label);
@@ -785,7 +835,8 @@ function botMessage() {
         const box = steps.querySelector(`.gatebox[data-id="${ev.id}"]`);
         if (box) {
           box.querySelector(".btns").replaceWith(el("div", "pill " + (ev.decision === "approve" ? "ok" : ev.decision === "draft" ? "warn" : "bad"),
-            ev.timed_out ? "No answer: declined" : { approve: ev.kind === "step_up" ? "You granted this one call" : "You approved this one call", decline: "You declined", draft: "Saved as a draft, not sent" }[ev.decision]));
+            ev.timed_out ? "No answer: declined" : { approve: ev.kind === "ceiling" ? "You started it" : ev.kind === "step_up" ? "You granted this one call" : "You approved this one call", decline: ev.kind === "ceiling" ? "You didn't start it" : "You declined", draft: "Saved as a draft, not sent" }[ev.decision]));
+          box.classList.add("answered");
           box.closest(".card").classList.remove("approval");
           if (call && call.pend.isConnected) call.pend.querySelector("span").textContent = "Checking with the enforcement point";
         }
