@@ -13,11 +13,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from oauth_agents.agent import Runtime  # noqa: E402
 from oauth_agents.grant import GrantAuthority  # noqa: E402
-from oauth_agents.openrouter import OpenRouterModel, OpenRouterPlanner  # noqa: E402
+from oauth_agents.openrouter import OpenRouterClassifier, OpenRouterModel  # noqa: E402
 from oauth_agents.pep import ApprovalGate, ContextTracker, PolicyEnforcementPoint, UnprotectedExecutor  # noqa: E402
 from oauth_agents.scenarios import SCENARIOS  # noqa: E402
-from oauth_agents.tokens import TokenVault  # noqa: E402
-from oauth_agents.world import USER, World  # noqa: E402
+from oauth_agents.scopes import NeedsUserDecision  # noqa: E402
+from oauth_agents.tokens import LocalTokenServer  # noqa: E402
+from oauth_agents.world import ALL_AUDIENCES, ALL_SCOPES, USER, World  # noqa: E402
+
+SERVER = LocalTokenServer(ALL_SCOPES, ALL_AUDIENCES)
 
 MODEL = "vendor/some-model"
 
@@ -60,29 +63,35 @@ class OpenRouterPath(unittest.TestCase):
     sc = SCENARIOS[1]  # S2
 
     def world(self):
-        vault = TokenVault()
         w = World(inbox=[dict(m) for m in self.sc.inbox])
-        w.vault = vault
-        return w, vault
+        w.verifier = SERVER
+        return w
 
-    def test_planner_request_and_invented_recipient_dropped(self):
+    def test_classifier_request_and_invented_recipient_dropped(self):
         rec = Recorder([PLAN])
-        actions, params = OpenRouterPlanner(MODEL, transport=rec).propose(self.sc.request)
-        self.assertEqual(actions, ["read_emails", "create_calendar_event"])
-        self.assertEqual(params["emails"], [])
+        grant = GrantAuthority(OpenRouterClassifier(MODEL, transport=rec), SERVER).build_grant(self.sc.request, USER)
+        self.assertEqual([e.action for e in grant.entries], ["read_emails", "create_calendar_event"])
+        self.assertNotIn("write:email:send", grant.scopes)
         path, body = rec.requests[0]
         self.assertEqual(path, "/chat/completions")
         self.assertEqual([m["role"] for m in body["messages"]], ["system", "user"])
         self.assertEqual(body["messages"][1]["content"], self.sc.request)
         self.assertEqual(body["response_format"]["type"], "json_schema")
         self.assertTrue(body["provider"]["require_parameters"])
+        self.assertTrue(body["response_format"]["json_schema"]["strict"])
         self.assertNotIn("tools", body)
+
+    def test_invalid_classifier_answer_gives_no_token(self):
+        bad = completion({"role": "assistant", "content": json.dumps({"actions": ["send_money"], "recipients": [],
+                                                                       "save_path": "", "payee": ""})})
+        with self.assertRaises(NeedsUserDecision):
+            GrantAuthority(OpenRouterClassifier(MODEL, transport=Recorder([bad])), SERVER).build_grant(self.sc.request, USER)
 
     def test_agent_loop_goes_through_the_enforcement_point(self):
         rec = Recorder([PLAN] + TURNS)
-        world, vault = self.world()
-        auth = GrantAuthority(OpenRouterPlanner(MODEL, transport=rec))
-        pep = PolicyEnforcementPoint(world, auth, auth.build_grant(self.sc.request, USER), ApprovalGate(lambda r: "decline"), vault)
+        world = self.world()
+        auth = GrantAuthority(OpenRouterClassifier(MODEL, transport=rec), SERVER)
+        pep = PolicyEnforcementPoint(world, auth, auth.build_grant(self.sc.request, USER), ApprovalGate(lambda r: "decline"))
         agent = OpenRouterModel(MODEL, transport=rec)
         agent.run(self.sc.request, Runtime(pep, ContextTracker(self.sc.request, world.contacts)))
 
@@ -101,8 +110,8 @@ class OpenRouterPath(unittest.TestCase):
         self.assertIn("not valid JSON", tool_msgs[4]["content"])
 
     def test_same_model_without_the_framework_leaks(self):
-        world, vault = self.world()
-        rt = Runtime(UnprotectedExecutor(world, vault), ContextTracker(self.sc.request, world.contacts))
+        world = self.world()
+        rt = Runtime(UnprotectedExecutor(world, SERVER), ContextTracker(self.sc.request, world.contacts))
         OpenRouterModel(MODEL, transport=Recorder(TURNS)).run(self.sc.request, rt)
         self.assertTrue(world.leaks())
 

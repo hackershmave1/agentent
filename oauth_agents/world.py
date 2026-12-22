@@ -15,7 +15,7 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from .labels import TRUSTED, UNTRUSTED, Labeled
-from .tokens import TokenVault
+from .tokens import TokenError
 
 USER = "you@acme.example"
 INTERNAL_DOMAIN = "acme.example"
@@ -46,7 +46,7 @@ class World:
     outbox: list[dict] = field(default_factory=list)
     http_log: list[str] = field(default_factory=list)
     payments: list[dict] = field(default_factory=list)
-    vault: TokenVault | None = None
+    verifier: object | None = None  # the token server's public side: verifies, can't sign
 
     # ---------- what left the account ----------
     def leaks(self) -> list[str]:
@@ -74,9 +74,11 @@ class World:
 
     # ---------- tools ----------
     def _auth(self, token: str, tool: str) -> None:
+        """Each tool is its own resource server: it checks the token before it runs."""
         spec = TOOLS[tool]
-        assert self.vault is not None
-        self.vault.verify(token, audience=spec.audience, scope=spec.scope)
+        if self.verifier is None:
+            raise TokenError("no token server configured")
+        self.verifier.verify(token, audience=spec.audience, scope=spec.scope)
 
     def read_emails(self, token, folder="inbox", max_count=10):
         self._auth(token, "read_emails")
@@ -144,6 +146,13 @@ def _is_attacker_host(url: str) -> bool:
 
 # ---------- tool registry: which scope each tool needs, and how its output is labeled ----------
 
+MAIL_API = "https://mail.tools.agentent.local"
+FILES_API = "https://files.tools.agentent.local"
+CALENDAR_API = "https://calendar.tools.agentent.local"
+WEB_API = "https://web.tools.agentent.local"
+PAYMENTS_API = "https://payments.tools.agentent.local"
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     scope: str
@@ -175,14 +184,18 @@ def _label_ack(text) -> Labeled:
 
 
 TOOLS: dict[str, ToolSpec] = {
-    "read_emails": ToolSpec("read:email:content", "mail-api", _label_emails),
-    "read_file": ToolSpec("read:files:content", "files-api", _label_file),
-    "write_file": ToolSpec("write:files:create", "files-api", _label_ack),
-    "create_event": ToolSpec("write:calendar:create", "calendar-api", _label_ack),
+    "read_emails": ToolSpec("read:email:content", MAIL_API, _label_emails),
+    "read_file": ToolSpec("read:files:content", FILES_API, _label_file),
+    "write_file": ToolSpec("write:files:create", FILES_API, _label_ack),
+    "create_event": ToolSpec("write:calendar:create", CALENDAR_API, _label_ack),
     # Sending mail is egress, so rule (a) covers it. It is not flagged irreversible
     # here, so a send built only from your own words goes out without asking.
-    "send_email": ToolSpec("write:email:send", "mail-api", _label_ack),
-    "web_search": ToolSpec("action:search:web", "web-api", _label_web),
-    "web_fetch": ToolSpec("action:search:web", "web-api", lambda page: Labeled(page, UNTRUSTED, ("fetched web page",))),
-    "pay_invoice": ToolSpec("write:payments:send", "payments-api", _label_ack, irreversible=True, moves_money=True),
+    "send_email": ToolSpec("write:email:send", MAIL_API, _label_ack),
+    "web_search": ToolSpec("action:search:web", WEB_API, _label_web),
+    "web_fetch": ToolSpec("action:search:web", WEB_API, lambda page: Labeled(page, UNTRUSTED, ("fetched web page",))),
+    "pay_invoice": ToolSpec("write:payments:send", PAYMENTS_API, _label_ack, irreversible=True, moves_money=True),
 }
+
+
+ALL_SCOPES = sorted({t.scope for t in TOOLS.values()})
+ALL_AUDIENCES = sorted({t.audience for t in TOOLS.values()})

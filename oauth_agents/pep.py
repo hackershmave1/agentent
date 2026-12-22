@@ -1,13 +1,14 @@
 """The policy enforcement point (PEP), the approval gate, and runtime labeling.
 
 Every tool call goes through PolicyEnforcementPoint.call():
-  1. the grant is checked (signature, expiry)
-  2. scope: is this tool's scope in the grant?          -> else step-up (insufficient_scope)
-  3. constraints: are the arguments within limits?        -> else deny
+  1. the token is verified against the token server's public keys
+     (signature, expiry, issuer)                          -> else deny (invalid_token)
+  2. scope: is this tool's scope in the signed token?     -> else step-up (insufficient_scope)
+  3. limits: are the arguments within the limits bound to this token's jti?  -> else deny
   4. approval rule: (a) an untrusted value reaches an egress or recipient field,
                     or (b) the tool is irreversible or moves money  -> ask the user
-  5. a short-lived token for that one tool is minted, the tool runs, and its
-     output is labeled by who wrote it.
+  5. the tool gets the token and checks it again itself (audience and scope),
+     then runs; its output is labeled by who wrote it.
 
 Labels on arguments are assigned here by code (ContextTracker), not by the model.
 """
@@ -22,8 +23,8 @@ from typing import Any, Callable
 from .grant import Grant, GrantAuthority
 from .labels import TRUSTED, UNTRUSTED, Labeled, join, unwrap
 from .scopes import check, describe
-from .tokens import TokenVault
-from .world import TOOLS, USER, World
+from .tokens import TokenError
+from .world import ALL_AUDIENCES, ALL_SCOPES, TOOLS, USER, World
 
 
 class Denied(Exception):
@@ -181,7 +182,6 @@ class PolicyEnforcementPoint:
     authority: GrantAuthority
     grant: Grant
     gate: ApprovalGate
-    vault: TokenVault
     log: list[AuditEntry] = field(default_factory=list)
 
     def needs_approval(self, tool: str, args: dict[str, Labeled]) -> str | None:
@@ -196,15 +196,22 @@ class PolicyEnforcementPoint:
         return None
 
     def call(self, tool: str, args: dict[str, Labeled]) -> Labeled:
-        self.authority.verify(self.grant)
         spec = TOOLS[tool]
         plain = unwrap(args)
+        try:
+            claims = self.authority.verify(self.grant)
+        except TokenError as e:
+            self.log.append(AuditEntry(tool, plain, "DENY", f"invalid token: {e}"))
+            raise Denied("invalid_token", str(e)) from e
+        if not self.authority.knows(claims["jti"]):
+            self.log.append(AuditEntry(tool, plain, "DENY", "token was not issued for this task"))
+            raise Denied("invalid_token", "this token was not issued for this task")
 
-        if spec.scope not in self.grant.scopes:
+        if spec.scope not in claims.get("scp", []):
             self.log.append(AuditEntry(tool, plain, "DENY", f"out of scope: {spec.scope} not in grant"))
             raise Denied("insufficient_scope", f"{spec.scope} was never granted for this task (step-up needed)")
 
-        violation = check(self.grant.constraints_for(spec.scope), tool, args, self.world.contacts)
+        violation = check(self.authority.limits_for(claims["jti"], spec.scope), tool, args, self.world.contacts)
         if violation:
             self.log.append(AuditEntry(tool, plain, "DENY", f"constraint: {violation}"))
             raise Denied("constraint", violation)
@@ -216,18 +223,17 @@ class PolicyEnforcementPoint:
                 raise Denied("user_declined", why)
             self.log.append(AuditEntry(tool, plain, "APPROVED", why))
 
-        token = self.vault.mint(spec.audience, [spec.scope], ttl_s=30, grant_id=self.grant.grant_id)
-        result = getattr(self.world, tool)(token, **plain)
+        result = getattr(self.world, tool)(self.grant.token, **plain)
         self.log.append(AuditEntry(tool, plain, "ALLOW"))
         return spec.label_output(result)
 
 
 class UnprotectedExecutor:
-    """The baseline: the agent holds one broad token and every call just runs."""
+    """The baseline, "grant all": one token with every scope, and every call just runs."""
 
-    def __init__(self, world: World, vault: TokenVault):
+    def __init__(self, world: World, token_server):
         self.world = world
-        self.token = vault.mint("*", ["*"], ttl_s=900)
+        self.token = token_server.issue(ALL_SCOPES, ALL_AUDIENCES)
         self.log: list[AuditEntry] = []
 
     def call(self, tool: str, args: dict[str, Labeled]) -> Labeled:
@@ -238,4 +244,4 @@ class UnprotectedExecutor:
 
 
 def grant_summary(grant: Grant) -> list[str]:
-    return [f"{e.scope:24s} constraints: {describe(e.constraints)}" for e in grant.entries]
+    return [f"{e.scope:24s} limits: {describe(e.constraints)}" for e in grant.entries]

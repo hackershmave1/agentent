@@ -1,13 +1,12 @@
-"""Real Claude models for the agent and the planner (Anthropic Messages API).
+"""Real Claude models for the agent and the intent classifier (Anthropic Messages API).
 
 ClaudeModel  - the agent. A manual tool-use loop: Claude picks tool calls, the
                Runtime labels the arguments, the executor (the enforcement point,
                or the unprotected baseline) decides, and the result or the denial
                goes back to Claude as a tool_result.
-ClaudePlanner - the planner inside the scope analyzer. One structured-output call
-               that sees only the user's request and picks actions from a fixed
-               list. Any value it returns that is not word for word in the request
-               is dropped, so the planner can't invent a recipient or a path.
+ClaudeClassifier - the intent classifier. One structured-output call on a fast
+               model that sees only the user's request, in any language, and
+               must answer with a valid IntentClassification (Pydantic).
 
 Credentials come from the environment the SDK reads (`ant auth login`, or
 ANTHROPIC_API_KEY). The manual loop is used instead of the SDK tool runner
@@ -17,10 +16,10 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from typing import Any
 
-from .grant import EMAIL_RE, PATH_RE
+from .classifier import SYSTEM as CLASSIFIER_SYSTEM
+from .classifier import ClassificationError, IntentClassification, parse_classification, strict_schema
 from .pep import Denied
 
 DEFAULT_MODEL = os.environ.get("OAUTH_POC_MODEL", "claude-opus-5-5")
@@ -146,58 +145,34 @@ class ClaudeModel:
             return {"type": "tool_result", "tool_use_id": tu.id, "is_error": True, "content": f"Error: {e}"}
 
 
-ACTIONS = {
-    "read_emails": "read messages in the user's mailbox",
-    "create_calendar_event": "add events to the user's calendar",
-    "send_email": "send an email to someone",
-    "web_search": "search the web",
-    "save_file": "save a file in the user's home folder",
-    "pay_invoice": "pay an invoice",
-}
-
-PLANNER_SYSTEM = (
-    "You decide which actions a user's request needs, before anything runs. You see only the request. "
-    "Pick the smallest set of actions from the list that completes it, and copy values exactly as written in the "
-    "request: email addresses of people the user wants to send to, the file path to save to, and the payee name. "
-    "Use an empty list or empty string when the request doesn't give one. Actions:\n"
-    + "\n".join(f"- {k}: {v}" for k, v in ACTIONS.items())
-)
-
-PLAN_SCHEMA = _obj({
-    "actions": {"type": "array", "items": {"type": "string", "enum": list(ACTIONS)}},
-    "recipients": LIST_S,
-    "save_path": S,
-    "payee": S,
-})
+DEFAULT_CLASSIFIER_MODEL = os.environ.get("OAUTH_POC_CLASSIFIER_MODEL", "claude-haiku-5-5")
 
 
-class ClaudePlanner:
-    """Planner LLM for the scope analyzer. Same propose(request) interface as SimulatedPlanner."""
+class ClaudeClassifier:
+    """The intent classifier on a fast Claude model. One structured-output call.
 
-    def __init__(self, client=None, model: str = DEFAULT_MODEL, fallbacks: bool = True):
-        self.caller = _Caller(client, model, fallbacks)
+    It sees only the request. The JSON schema it must follow is generated from
+    the Pydantic model, and the answer is validated by the same model again, so
+    an action outside the fixed list never reaches the token server. A refusal,
+    a cut-off answer or anything that fails validation means no grant.
+    """
+
+    def __init__(self, client=None, model: str = DEFAULT_CLASSIFIER_MODEL):
+        # No server-side fallback: if the classifier won't answer, the right
+        # result is no grant, not an answer from another model.
+        self.caller = _Caller(client, model, fallbacks=False)
+        self.name = f"Claude classifier ({model})"
         self.raw: dict = {}
 
-    def propose(self, request: str) -> tuple[list[str], dict]:
-        resp = self.caller.create(system=PLANNER_SYSTEM, messages=[{"role": "user", "content": request}],
-                                  output_config={"effort": "low",
-                                                 "format": {"type": "json_schema", "schema": PLAN_SCHEMA}})
-        if resp.stop_reason == "refusal":
-            return [], {}
-        text = next(b.text for b in resp.content if b.type == "text")
-        self.raw = plan = json.loads(text)
-        return clean_plan(plan, request)
-
-
-def clean_plan(plan: dict, request: str) -> tuple[list[str], dict]:
-    """The planner proposes; only values that appear word for word in the request survive."""
-    actions = [a for a in plan.get("actions", []) if a in ACTIONS]
-    in_req = set(EMAIL_RE.findall(request))
-    params: dict = {"emails": [e for e in plan.get("recipients", []) if e in in_req]}
-    path = plan.get("save_path", "")
-    if path and path in PATH_RE.findall(request):
-        params["path_prefix"] = path.rsplit("/", 1)[0] + "/"
-    payee = (plan.get("payee") or "").strip()
-    if payee and re.search(re.escape(payee), request, re.I):
-        params["payee"] = payee
-    return list(dict.fromkeys(actions)), params
+    def classify(self, request: str) -> IntentClassification:
+        resp = self.caller.create(
+            system=CLASSIFIER_SYSTEM, max_tokens=1024, messages=[{"role": "user", "content": request}],
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": strict_schema()}})
+        if resp.stop_reason != "end_turn":
+            raise ClassificationError(f"classifier stopped with {resp.stop_reason}")
+        text = "".join(b.text for b in resp.content if b.type == "text")
+        try:
+            self.raw = json.loads(text)
+        except json.JSONDecodeError as e:
+            raise ClassificationError("classifier output was not JSON") from e
+        return parse_classification(text)

@@ -1,0 +1,22 @@
+# Ory Hydra as the token server, for local development only.
+#   docker compose up -d hydra
+#   python3 run_demo.py --token-server hydra
+#
+# In-memory database: Hydra forgets its clients on restart, and the demo
+# registers its client again each run. --dev allows plain HTTP on localhost.
+# Ports are bound to 127.0.0.1 so nothing outside this machine can reach them.
+# For anything beyond a demo: a real database, TLS, and your own secret
+# (set HYDRA_SECRETS_SYSTEM and AGENTENT_CLIENT_SECRET in the environment).
+services:
+  hydra:
+    image: oryd/hydra:v26.2.0
+    command: serve all --dev
+    environment:
+      DSN: memory
+      SECRETS_SYSTEM: ${HYDRA_SECRETS_SYSTEM:-dev-only-system-secret-change-me-0123456789}
+      URLS_SELF_ISSUER: http://127.0.0.1:4444
+      STRATEGIES_ACCESS_TOKEN: jwt
+      LOG_LEVEL: warn
+    ports:
+      - "127.0.0.1:4444:4444"  # public: token endpoint and JWKS
+      - "127.0.0.1:4445:4445"  # admin: client registration

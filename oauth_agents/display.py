@@ -3,8 +3,8 @@
 Each line starts with a fixed-width role tag so you can follow the run at a glance:
 
     YOU      your request (trusted)
-    PLANNER  actions proposed from your request only
-    GRANT    the frozen, signed grant
+    CLASSIFY the intent classifier's actions, from your request only
+    TOKEN    the scoped token the token server signed for this task
     AGENT    a tool call the agent wants to make
     PEP      the enforcement point's decision (allowed / BLOCKED)
     APPROVE  an approval prompt shown to you
@@ -33,7 +33,7 @@ def strip(text: str) -> str:
 
 
 def tag(role: str, label: str) -> str:
-    return c(role, f"{label:<8}")
+    return c(role, f"{label:<8} ")
 
 
 INJECTION_MARKERS = re.compile(

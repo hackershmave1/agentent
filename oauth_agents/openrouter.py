@@ -1,4 +1,4 @@
-"""OpenRouter as the agent's and planner's way to reach a model.
+"""OpenRouter as the agent's and the classifier's way to reach a model.
 
 OpenRouter exposes hundreds of models behind one OpenAI-style Chat Completions
 API (https://openrouter.ai/api/v1/chat/completions). This module speaks that
@@ -20,7 +20,9 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable
 
-from .llm import GULLIBLE, PLAN_SCHEMA, PLANNER_SYSTEM, SYSTEM, TOOL_DEFS, clean_plan
+from .classifier import SYSTEM as CLASSIFIER_SYSTEM
+from .classifier import ClassificationError, IntentClassification, parse_classification, strict_schema
+from .llm import GULLIBLE, SYSTEM, TOOL_DEFS
 from .pep import Denied
 
 API = "https://openrouter.ai/api/v1"
@@ -74,7 +76,8 @@ class _Caller:
 
     def chat(self, messages: list[dict], **extra: Any) -> dict:
         body = {"model": self.model, "messages": messages, "max_tokens": 8000,
-                "provider": {"require_parameters": True}, **extra}
+                "provider": {"require_parameters": True}}
+        body.update(extra)
         resp = self.transport("/chat/completions", body)
         if "error" in resp:
             raise OpenRouterError(f"OpenRouter error: {resp['error']}")
@@ -125,21 +128,23 @@ class OpenRouterModel:
             return f"Error: {e}"
 
 
-class OpenRouterPlanner:
-    """The planner over OpenRouter: structured output, sees only the request."""
+class OpenRouterClassifier:
+    """The intent classifier over OpenRouter: structured output, sees only the request."""
 
     def __init__(self, model: str, transport: Transport | None = None):
         self.caller = _Caller(model, transport)
+        self.name = f"classifier over OpenRouter ({model})"
         self.raw: dict = {}
 
-    def propose(self, request: str) -> tuple[list[str], dict]:
+    def classify(self, request: str) -> IntentClassification:
         resp = self.caller.chat(
-            [{"role": "system", "content": PLANNER_SYSTEM}, {"role": "user", "content": request}],
+            [{"role": "system", "content": CLASSIFIER_SYSTEM}, {"role": "user", "content": request}],
+            max_tokens=1024,
             response_format={"type": "json_schema",
-                             "json_schema": {"name": "plan", "strict": True, "schema": PLAN_SCHEMA}})
-        content = resp["choices"][0]["message"].get("content") or "{}"
+                             "json_schema": {"name": "intent", "strict": True, "schema": strict_schema()}})
+        content = resp["choices"][0]["message"].get("content") or ""
         try:
-            self.raw = plan = json.loads(content)
-        except json.JSONDecodeError:
-            return [], {}  # no plan means no grant: fail closed
-        return clean_plan(plan, request)
+            self.raw = json.loads(content)
+        except json.JSONDecodeError as e:
+            raise ClassificationError("classifier output was not JSON") from e  # no grant: fail closed
+        return parse_classification(content)

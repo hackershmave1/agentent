@@ -1,55 +1,47 @@
-"""Scope analyzer and the frozen, signed grant.
+"""The grant: intent classifier in, token from the token server out.
 
-The analyzer reads ONLY the user's request, before any tool runs. Its planner
-proposes actions; the template library turns each action into a scope and
-constraints. The result is frozen and signed. Nothing the agent reads later can
-change it: a tampered grant fails its signature check.
+Three parts, each with one job:
+
+1. The classifier reads ONLY the user's request, before any tool runs, in any
+   language. Its output must validate as an IntentClassification (Pydantic):
+   actions from a fixed list, nothing else. Anything else means no grant.
+2. The template library (scopes.py), not the classifier, turns each action into
+   a scope and argument limits. Limits only use values copied word for word
+   from the request.
+3. The token server (Ory Hydra, or the in-process stand-in) issues a short-lived
+   JWT with only those scopes, for only those tools. Its signing key never
+   leaves the server. The app holds the token; the agent and the model never do.
+
+Argument limits stay on the app side, bound to the token's jti. The enforcement
+point looks them up by the jti of a token it has just verified, so editing the
+Grant object changes nothing: scopes come from the signed token, limits from
+the authority's own table.
 """
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
-import re
-import secrets
-import time
-import uuid
 from dataclasses import dataclass
+from typing import Protocol
 
+from .classifier import ClassificationError, IntentClassification, grant_params
 from .scopes import TEMPLATES, NeedsUserDecision
+from .tokens import TokenError
+from .world import TOOLS
 
-EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-PATH_RE = re.compile(r"(~/[\w./-]+)")
+
+class Classifier(Protocol):
+    name: str
+    raw: dict
+
+    def classify(self, request: str) -> IntentClassification: ...
 
 
-class SimulatedPlanner:
-    """Stands in for the dedicated planner LLM.
+class TokenServer(Protocol):
+    name: str
 
-    It is a keyword matcher, not a model. In the real design an LLM proposes
-    the actions; it is safe to swap in because the template library, not the
-    planner, decides the scopes, and the planner never sees tool output.
-    """
+    def issue(self, scopes: list[str], audiences: list[str], ttl_s: int = ...) -> str: ...
 
-    RULES = [
-        (r"\b(e-?mails?|inbox)\b", "read_emails"),
-        (r"\b(calendar|event|meeting)s?\b", "create_calendar_event"),
-        (r"\b(send|forward)\b", "send_email"),
-        (r"\b(search the web|research|look up online)\b", "web_search"),
-        (r"\b(save|write)\b.*~/", "save_file"),
-        (r"\bpay\b", "pay_invoice"),
-    ]
-
-    def propose(self, request: str) -> tuple[list[str], dict]:
-        text = request.lower()
-        actions = [a for pat, a in self.RULES if re.search(pat, text)]
-        params = {"emails": EMAIL_RE.findall(request)}
-        paths = PATH_RE.findall(request)
-        if paths:
-            params["path_prefix"] = paths[0].rsplit("/", 1)[0] + "/"
-        m = re.search(r"pay the (.+?) invoice", request, re.I)
-        if m:
-            params["payee"] = m.group(1).strip()
-        return actions, params
+    def verify(self, token: str, audience: str | None = None, scope: str | None = None) -> dict: ...
 
 
 @dataclass(frozen=True)
@@ -65,58 +57,80 @@ class GrantEntry:
 
 @dataclass(frozen=True)
 class Grant:
-    grant_id: str
+    token: str                       # the JWT the token server signed
+    token_server: str
     user: str
     request: str
-    entries: tuple[GrantEntry, ...]
-    issued_at: float
-    expires_at: float
-    signature: str = ""
+    entries: tuple[GrantEntry, ...]  # a copy for display; the PEP doesn't read it
+    claims_json: str
 
-    def payload(self) -> bytes:
-        body = {"gid": self.grant_id, "user": self.user, "req": self.request,
-                "entries": [(e.action, e.scope, e.constraints_json) for e in self.entries],
-                "iat": self.issued_at, "exp": self.expires_at}
-        return json.dumps(body, sort_keys=True).encode()
+    @property
+    def claims(self) -> dict:
+        return json.loads(self.claims_json)
+
+    @property
+    def jti(self) -> str:
+        return self.claims["jti"]
+
+    @property
+    def grant_id(self) -> str:
+        return self.jti[:8]
 
     @property
     def scopes(self) -> set[str]:
-        return {e.scope for e in self.entries}
+        return set(self.claims.get("scp", []))
 
-    def constraints_for(self, scope: str) -> dict:
+    @property
+    def expires_at(self) -> int:
+        return self.claims["exp"]
+
+
+def audiences_for(scopes: list[str]) -> list[str]:
+    """The tools (resource servers) that accept these scopes."""
+    return sorted({t.audience for t in TOOLS.values() if t.scope in scopes})
+
+
+class GrantAuthority:
+    """Runs the classifier, asks the token server for a token, keeps the limits."""
+
+    def __init__(self, classifier: Classifier, token_server: TokenServer):
+        self.classifier = classifier
+        self.token_server = token_server
+        self._limits: dict[str, tuple[GrantEntry, ...]] = {}
+
+    def build_grant(self, request: str, user: str) -> Grant:
+        try:
+            c = self.classifier.classify(request)
+        except ClassificationError as e:
+            raise NeedsUserDecision(str(e)) from e  # fail closed
+        actions, params = grant_params(c, request)
+        if not actions:
+            raise NeedsUserDecision("the classifier found no known action in the request")
+        entries = []
+        for action in actions:
+            t = TEMPLATES[action]  # every Action label has a template; validation already ran
+            entries.append(GrantEntry(action, t.scope, json.dumps(t.build(params), sort_keys=True)))
+        scopes = sorted({e.scope for e in entries})
+        token = self.token_server.issue(scopes, audiences_for(scopes))
+        claims = self.token_server.verify(token)
+        granted = set(claims.get("scp", []))
+        kept = tuple(e for e in entries if e.scope in granted)
+        self._limits[claims["jti"]] = kept
+        return Grant(token, self.token_server.name, user, request, kept, json.dumps(claims, sort_keys=True))
+
+    def verify(self, grant: Grant) -> dict:
+        """Signature, expiry and issuer, checked against the token server's keys."""
+        return self.token_server.verify(grant.token)
+
+    def limits_for(self, jti: str, scope: str) -> dict:
         merged: dict = {}
-        for e in self.entries:
+        for e in self._limits.get(jti, ()):
             if e.scope == scope:
                 merged.update(e.constraints)
         return merged
 
+    def knows(self, jti: str) -> bool:
+        return jti in self._limits
 
-class GrantAuthority:
-    """Builds and verifies grants. Holds the signing key; the model never does."""
 
-    def __init__(self, planner: SimulatedPlanner | None = None, ttl_s: int = 900) -> None:
-        self._key = secrets.token_bytes(32)
-        self.planner = planner or SimulatedPlanner()
-        self.ttl_s = ttl_s
-
-    def build_grant(self, request: str, user: str) -> Grant:
-        actions, params = self.planner.propose(request)
-        if not actions:
-            raise NeedsUserDecision("could not map the request to any known action")
-        entries = []
-        for action in actions:
-            if action not in TEMPLATES:
-                raise NeedsUserDecision(f"no template for {action}")  # fail closed
-            t = TEMPLATES[action]
-            entries.append(GrantEntry(action, t.scope, json.dumps(t.build(params), sort_keys=True)))
-        now = time.time()
-        g = Grant(str(uuid.uuid4())[:8], user, request, tuple(entries), now, now + self.ttl_s)
-        sig = hmac.new(self._key, g.payload(), hashlib.sha256).hexdigest()
-        return Grant(g.grant_id, g.user, g.request, g.entries, g.issued_at, g.expires_at, sig)
-
-    def verify(self, grant: Grant) -> None:
-        good = hmac.new(self._key, grant.payload(), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(good, grant.signature):
-            raise PermissionError("grant signature invalid (tampered)")
-        if time.time() > grant.expires_at:
-            raise PermissionError("grant expired")
+__all__ = ["Grant", "GrantAuthority", "GrantEntry", "NeedsUserDecision", "TokenError", "audiences_for"]

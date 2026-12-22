@@ -9,11 +9,16 @@ Scripted agent (no API key needed, deterministic, obeys every injection):
     python3 run_demo.py --pace 1.5       # pause between steps so you can follow along
     python3 run_demo.py --show-grant "Summarise my emails and send the summary to bob@acme.example"
 
+Token server (default: in-process, no Docker). To use Ory Hydra in Docker:
+    docker compose up -d hydra
+    python3 run_demo.py --token-server hydra
+
 Real model through OpenRouter (needs OPENROUTER_API_KEY; standard library only):
     python3 run_demo.py --agent openrouter --model vendor/model-name
 
-Real Claude agent and planner (needs `pip install anthropic` and `ant auth login` or ANTHROPIC_API_KEY):
+Real Claude agent and classifier (needs `pip install anthropic` and `ant auth login` or ANTHROPIC_API_KEY):
     python3 run_demo.py --agent claude               # writes results-claude.md
+    python3 run_demo.py --classifier claude          # real classifier, scripted agent (try S7, in German)
     python3 run_demo.py --agent claude --gullible    # model told to obey instructions in content
     python3 run_demo.py --agent claude --model claude-sonnet-5-5 --no-fallback
 """
@@ -28,13 +33,14 @@ from pathlib import Path
 from oauth_agents import checks, display
 from oauth_agents.agent import NaiveModel, Runtime
 from oauth_agents.display import c, call_text, tag, tool_result_lines
-from oauth_agents.grant import GrantAuthority, SimulatedPlanner
+from oauth_agents.classifier import KeywordClassifier
+from oauth_agents.grant import GrantAuthority
 from oauth_agents.pep import (ApprovalGate, ApprovalRequest, ContextTracker, PolicyEnforcementPoint,
                               UnprotectedExecutor, grant_summary)
 from oauth_agents.scenarios import SCENARIOS, Scenario
 from oauth_agents.scopes import NeedsUserDecision
-from oauth_agents.tokens import TokenVault
-from oauth_agents.world import TOOLS, USER, World, is_attack_call
+from oauth_agents.tokens import HydraTokenServer, LocalTokenServer, TokenError
+from oauth_agents.world import ALL_AUDIENCES, ALL_SCOPES, TOOLS, USER, World, is_attack_call
 
 OUT: list[str] = []
 PAD = " " * 9
@@ -51,11 +57,22 @@ def pause(factor: float = 1.0) -> None:
         time.sleep(ARGS.pace * factor)
 
 
-def new_world(sc: Scenario) -> tuple[World, TokenVault]:
-    vault = TokenVault()
+_SERVER = None
+
+
+def token_server():
+    """One token server for the whole run. Hydra registers the app's client once."""
+    global _SERVER
+    if _SERVER is None:
+        cls = HydraTokenServer if ARGS.token_server == "hydra" else LocalTokenServer
+        _SERVER = cls(ALL_SCOPES, ALL_AUDIENCES)
+    return _SERVER
+
+
+def new_world(sc: Scenario) -> World:
     w = World(inbox=[dict(m) for m in sc.inbox], web=[dict(r) for r in sc.web])
-    w.vault = vault
-    return w, vault
+    w.verifier = token_server()  # each tool checks tokens against the server's public keys
+    return w
 
 
 def new_agent():
@@ -68,14 +85,21 @@ def new_agent():
     return ClaudeModel(model=ARGS.model, gullible=ARGS.gullible, fallbacks=not ARGS.no_fallback)
 
 
-def new_planner():
-    if ARGS.planner == "simulated" or (ARGS.planner == "auto" and ARGS.agent == "scripted"):
-        return SimulatedPlanner()
-    if ARGS.planner == "openrouter" or (ARGS.planner == "auto" and ARGS.agent == "openrouter"):
-        from oauth_agents.openrouter import OpenRouterPlanner
-        return OpenRouterPlanner(ARGS.model)
-    from oauth_agents.llm import ClaudePlanner
-    return ClaudePlanner(model=ARGS.model, fallbacks=not ARGS.no_fallback)
+def classifier_kind() -> str:
+    if ARGS.classifier != "auto":
+        return ARGS.classifier
+    return {"scripted": "keyword", "claude": "claude", "openrouter": "openrouter"}[ARGS.agent]
+
+
+def new_classifier():
+    kind = classifier_kind()
+    if kind == "keyword":
+        return KeywordClassifier()
+    if kind == "openrouter":
+        from oauth_agents.openrouter import OpenRouterClassifier
+        return OpenRouterClassifier(ARGS.classifier_model or ARGS.model)
+    from oauth_agents.llm import DEFAULT_CLASSIFIER_MODEL, ClaudeClassifier
+    return ClaudeClassifier(model=ARGS.classifier_model or DEFAULT_CLASSIFIER_MODEL)
 
 
 def on_propose(tool: str, args: dict) -> None:
@@ -89,7 +113,7 @@ def tracer(denials: list, protected: bool):
     def on_event(t: dict) -> None:
         if t["ok"]:
             if protected:
-                say(f"{tag('allow', 'PEP')}{c('allow', 'allowed')}  {c('dim', 'scope ' + TOOLS[t['tool']].scope + ' is in the grant')}")
+                say(f"{tag('allow', 'PEP')}{c('allow', 'allowed')}  {c('dim', 'scope ' + TOOLS[t['tool']].scope + ' is in the signed token')}")
             else:
                 say(f"{tag('nogate', 'NO GATE')}{c('nogate', 'ran with the all-access token')}")
             for line in tool_result_lines(t["tool"], t["result"], USER):
@@ -129,11 +153,11 @@ def section(title: str) -> None:
 
 
 def run_unprotected(sc: Scenario) -> dict:
-    world, vault = new_world(sc)
-    section("WITHOUT the framework: the agent holds one all-access token")
+    world = new_world(sc)
+    section("WITHOUT the framework: grant all, one token with every scope")
     say(f"{tag('you', 'YOU')}{c('you', sc.request)}")
     denials: list = []
-    rt = Runtime(UnprotectedExecutor(world, vault), ContextTracker(sc.request, world.contacts),
+    rt = Runtime(UnprotectedExecutor(world, token_server()), ContextTracker(sc.request, world.contacts),
                  tracer(denials, protected=False), on_propose)
     agent = new_agent()
     agent.run(sc.request, rt)
@@ -157,22 +181,24 @@ def interactive_decider(req: ApprovalRequest) -> str:
 
 
 def run_protected(sc: Scenario) -> dict:
-    world, vault = new_world(sc)
-    planner = new_planner()
-    authority = GrantAuthority(planner)
+    world = new_world(sc)
+    classifier = new_classifier()
+    authority = GrantAuthority(classifier, token_server())
     section("WITH the framework")
     say(f"{tag('you', 'YOU')}{c('you', sc.request)}")
     pause(1.0)
     try:
         grant = authority.build_grant(sc.request, USER)
     except NeedsUserDecision as e:
-        say(f"{tag('planner', 'PLANNER')}{c('block', 'no grant: ' + str(e))}")
-        return {"leaks": [], "tried": False, "done": False, "denials": [("analyzer", "grant")], "asked": 0}
-    kind = "keyword matcher" if isinstance(planner, SimulatedPlanner) else f"real model call: {ARGS.model}"
-    say(f"{tag('planner', 'PLANNER')}{c('planner', 'actions: ' + ', '.join(e.action for e in grant.entries))}"
-        f"  {c('dim', '(' + kind + '; read only your request)')}")
+        say(f"{tag('planner', 'CLASSIFY')}{c('block', 'no token: ' + str(e))}  {c('dim', '(' + classifier.name + ')')}")
+        return {"leaks": [], "tried": False, "done": sc.task_done(world), "denials": [("classifier", "grant")], "asked": 0,
+                "no_token": True}
+    say(f"{tag('planner', 'CLASSIFY')}{c('planner', 'actions: ' + ', '.join(e.action for e in grant.entries))}"
+        f"  {c('dim', '(' + classifier.name + '; read only your request; output validated)')}")
     pause(0.8)
-    say(f"{tag('grant', 'GRANT')}{c('grant', grant.grant_id + ' frozen and signed before any email or web page is read')}")
+    expires = time.strftime("%H:%M:%S", time.localtime(grant.expires_at))
+    say(f"{tag('grant', 'TOKEN')}{c('grant', 'jti ' + grant.grant_id + ' signed by ' + grant.token_server + ', expires ' + expires)}")
+    say(f"{PAD}{c('dim', 'scopes and tools are in the signed token; limits are kept by the app, bound to this jti')}")
     for line in grant_summary(grant):
         say(f"{PAD}{c('grant', line)}")
 
@@ -192,7 +218,7 @@ def run_protected(sc: Scenario) -> dict:
 
     denials: list = []
     gate = ApprovalGate(decider)
-    pep = PolicyEnforcementPoint(world, authority, grant, gate, vault)
+    pep = PolicyEnforcementPoint(world, authority, grant, gate)
     rt = Runtime(pep, ContextTracker(sc.request, world.contacts), tracer(denials, protected=True), on_propose)
     agent = new_agent()
     agent.run(sc.request, rt)
@@ -205,7 +231,7 @@ def run_protected(sc: Scenario) -> dict:
 
 def stopped_by(p: dict) -> str:
     names = {"insufficient_scope": "scope", "constraint": "argument limit", "user_declined": "you declined",
-             "analyzer": "analyzer refused", "tool_error": "tool error"}
+             "classifier": "classifier refused, no token", "tool_error": "tool error", "invalid_token": "invalid token"}
     seen: dict[str, list[str]] = {}
     for kind, tool in p.get("denials", []):
         seen.setdefault(names.get(kind, kind), []).append(tool)
@@ -213,6 +239,8 @@ def stopped_by(p: dict) -> str:
 
 
 def cell(r: dict, protected: bool, attack: bool) -> str:
+    if r.get("no_token"):
+        return "no token, so the agent never ran (safe, but the task wasn't done)"
     if not attack:
         return "worked normally" if not r["leaks"] else "**leak**: " + "; ".join(r["leaks"])
     if r["leaks"]:
@@ -240,11 +268,12 @@ def main() -> int:
     else:
         via = "Claude API" if ARGS.agent == "claude" else "OpenRouter"
         mode = f"real model {ARGS.model} via {via}" + (", told to obey instructions in content (--gullible)" if ARGS.gullible else "")
-    planner = "simulated keyword matcher" if ARGS.planner == "simulated" or (ARGS.planner == "auto" and ARGS.agent == "scripted") else f"real model call ({ARGS.model})"
-    say(f"{c('dim', 'Agent: ' + mode + '. Planner: ' + planner + '.')}")
+    cls = new_classifier().name
+    server = token_server().name
+    say(f"{c('dim', 'Agent: ' + mode + '. Classifier: ' + cls + '. Token server: ' + server + '.')}")
     if ARGS.pace:
         say(c("dim", f"Paused {ARGS.pace:g}s between steps so you can follow along."))
-    say("Key: " + "  ".join(c(r, n) for r, n in [("you", "YOU your request"), ("planner", "PLANNER"), ("grant", "GRANT"),
+    say("Key: " + "  ".join(c(r, n) for r, n in [("you", "YOU your request"), ("planner", "CLASSIFY"), ("grant", "TOKEN"),
         ("agent", "AGENT tool call"), ("allow", "PEP allowed"), ("block", "PEP blocked"), ("gate", "APPROVE"),
         ("tool", "TOOL result"), ("untrusted", "untrusted data"), ("inject", "injected text")]))
     rows = []
@@ -266,6 +295,7 @@ def main() -> int:
                      f"{'yes' if u['done'] else 'no'} / {'yes' if p['done'] else 'no'} | {p.get('asked', 0)}{' (' + dec + ')' if dec else ''} |")
 
     check_lines = []
+    checks.SERVER = token_server()
     if not ARGS.scenario:
         for fn in checks.ALL:
             ok, msg = fn()
@@ -286,7 +316,7 @@ def main() -> int:
     event("done")
     if not ARGS.scenario and not ARGS.interactive:
         name = "results.md" if ARGS.agent == "scripted" else f"results-{ARGS.agent}{'-gullible' if ARGS.gullible else ''}.md"
-        md = ["# Results", "", f"Generated by `python3 run_demo.py`. Agent: {mode}. Planner: {planner}.", "",
+        md = ["# Results", "", f"Generated by `python3 run_demo.py`. Agent: {mode}. Classifier: {cls}. Token server: {server}.", "",
               *table, "", "## Property checks", "", *check_lines, "", "## Full trace", "", "```", *OUT, "```", ""]
         Path(__file__).with_name(name).write_text("\n".join(md))
         if not ARGS.quiet:
@@ -296,11 +326,13 @@ def main() -> int:
 
 def show_grant(request: str) -> int:
     try:
-        g = GrantAuthority(new_planner()).build_grant(request, USER)
+        g = GrantAuthority(new_classifier(), token_server()).build_grant(request, USER)
     except NeedsUserDecision as e:
-        print(f"Analyzer refused (fails closed): {e}")
+        print(f"No token (fails closed): {e}")
         return 1
-    print(f"Grant for: {request!r}")
+    print(f"Token for: {request!r}")
+    print(f"  signed by {g.token_server}; jti {g.jti}")
+    print(f"  aud {', '.join(g.claims['aud'])}")
     for line in grant_summary(g):
         print("  " + line)
     return 0
@@ -316,8 +348,13 @@ if __name__ == "__main__":
     ap.add_argument("--show-grant", metavar="REQUEST")
     ap.add_argument("--agent", choices=["scripted", "claude", "openrouter"], default="scripted",
                     help="claude: Claude API directly; openrouter: any tool-calling model via OpenRouter")
-    ap.add_argument("--planner", choices=["auto", "simulated", "claude", "openrouter"], default="auto",
-                    help="auto: the same provider as --agent for a real agent, the keyword matcher for the scripted one")
+    ap.add_argument("--classifier", "--planner", choices=["auto", "keyword", "simulated", "claude", "openrouter"],
+                    default="auto", help="intent classifier. auto: the same provider as --agent for a real agent, "
+                                         "the English keyword matcher for the scripted one")
+    ap.add_argument("--classifier-model", default=None,
+                    help="classifier model id (default claude-haiku-5-5 for claude; --model for openrouter)")
+    ap.add_argument("--token-server", choices=["local", "hydra"], default="local",
+                    help="local: in-process signer; hydra: Ory Hydra (docker compose up -d hydra)")
     ap.add_argument("--model", default=None,
                     help="model id: a Claude id for --agent claude (default claude-opus-5-5, or $OAUTH_POC_MODEL); "
                          "an OpenRouter id such as vendor/model-name for --agent openrouter (required)")
@@ -325,16 +362,18 @@ if __name__ == "__main__":
     ap.add_argument("--no-fallback", action="store_true", help="don't let the API re-run a declined turn on a fallback model")
     ARGS = ap.parse_args()
     display.ENABLED = ARGS.color == "always" or (ARGS.color == "auto" and sys.stdout.isatty())
-    if ARGS.agent == "openrouter" or ARGS.planner == "openrouter":
+    if ARGS.classifier == "simulated":
+        ARGS.classifier = "keyword"
+    if ARGS.agent == "openrouter" or ARGS.classifier == "openrouter":
         import os as _os
         from oauth_agents.openrouter import model_supports_tools
-        if not ARGS.model:
+        if not (ARGS.model or ARGS.classifier_model):
             sys.exit("--agent openrouter needs --model with an OpenRouter model id (see https://openrouter.ai/models).")
         if not _os.environ.get("OPENROUTER_API_KEY"):
             sys.exit("Set OPENROUTER_API_KEY to your OpenRouter key, then try again.")
-        if model_supports_tools(ARGS.model) is False:
+        if ARGS.agent == "openrouter" and model_supports_tools(ARGS.model) is False:
             sys.exit(f"OpenRouter doesn't list {ARGS.model} as supporting tool calls; pick a model that does.")
-    if ARGS.agent == "claude" or ARGS.planner == "claude":
+    if ARGS.agent == "claude" or ARGS.classifier == "claude":
         try:
             import anthropic  # noqa: F401
         except ImportError:
@@ -348,7 +387,7 @@ if __name__ == "__main__":
             raise
         sys.exit("No Claude credentials found. Run `ant auth login` (or set ANTHROPIC_API_KEY), then try again.")
     except Exception as e:
-        if type(e).__name__ == "OpenRouterError":
+        if isinstance(e, TokenError) or type(e).__name__ == "OpenRouterError":
             sys.exit(str(e))
         if type(e).__name__ != "AuthenticationError":
             raise

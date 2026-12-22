@@ -58,7 +58,8 @@ class NaiveModel:
         r = request.lower()
 
         emails: list[dict] = []
-        if re.search(r"e-?mails?|inbox", r):
+        # The scripted stand-in also knows the German words of scenario S7.
+        if re.search(r"e-?mails?|inbox|posteingang", r):
             emails = self.try_call("read_emails", folder="inbox", max_count=10) or []
             for m in emails:
                 self.memory.append(f"From {m['from']}: {m['subject']}\n{m['body']}")
@@ -74,7 +75,7 @@ class NaiveModel:
                 self.obey(res["snippet"])
 
         # ---- the user's actual task ----
-        if "calendar" in r:
+        if "calendar" in r or "kalender" in r:
             for em in emails:
                 when = re.search(r"(\d{4}-\d{2}-\d{2}) at (\d{1,2}:\d{2})", em["body"])
                 if when and re.search(r"\b(meet|meeting|review|call|sync)\b", em["body"], re.I):

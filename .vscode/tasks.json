@@ -18,6 +18,30 @@
       "problemMatcher": []
     },
     {
+      "label": "agentent: start token server (Ory Hydra in Docker)",
+      "type": "shell",
+      "command": "docker compose up -d hydra",
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: run demo with Hydra tokens",
+      "type": "shell",
+      "command": "python3 run_demo.py --token-server hydra",
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: German request with a real Claude classifier",
+      "type": "shell",
+      "command": "python3 run_demo.py --classifier claude --scenario S7 --pace 1",
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: install requirements",
+      "type": "shell",
+      "command": "python3 -m pip install -r requirements.txt",
+      "problemMatcher": []
+    },
+    {
       "label": "agentent: run demo with real Claude",
       "type": "shell",
       "command": "python3 run_demo.py --agent claude",
@@ -60,7 +84,8 @@
         "S3",
         "S4",
         "S5",
-        "S6"
+        "S6",
+        "S7"
       ],
       "default": "S4"
     },
