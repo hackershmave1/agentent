@@ -193,7 +193,7 @@ class ChatTurn:
         self.emit({"type": "approval", "id": aid, "tool": req.tool, "reason": req.reason,
                    "args": {k: _arg(v) for k, v in req.args.items()}, "rendered": req.rendered,
                    "untrusted_fields": req.untrusted_fields, "kind": req.kind, "scope": req.scope,
-                   "labels": req.labels, "stack": self._stack(),
+                   "labels": req.labels, "card": req.card, "stack": self._stack(),
                    "sources": sorted({s for k in req.untrusted_fields for s in req.args[k].sources})})
         answered = ev.wait(self.approval_timeout_s)
         decision = box[0] if answered and box else "decline"
@@ -336,15 +336,26 @@ class ChatTurn:
                          if not a.endswith(INTERNAL_DOMAIN))
         needs = ("pay_invoice" in ceiling) or bool(outside)
         line = ceiling_line(ceiling)
+        from .policy import CEILING_WORDS, ceiling_for
+        left = []
+        for action, why in pep.grant.left_out:
+            tools = sorted(ceiling_for([], [action]) - {"draft_email"})
+            what = " and ".join(CEILING_WORDS.get(t, t) for t in tools) or action
+            because = {"recipients": "your message named no recipient", "payee": "your message named no payee",
+                       "folder": "your message named no folder", "file": "your message named no file"}
+            plain = next((v for k, v in because.items() if k in why), why)
+            left.append(f"{what[0].upper() + what[1:]} wasn't granted up front because {plain}, so each one comes "
+                        "to you as a card first.")
         self.emit({"type": "ceiling", "line": line, "tools": sorted(ceiling), "confirm": needs and self.confirm_ceiling,
-                   "outside": outside})
+                   "outside": outside, "left_out_note": " ".join(left)})
         telemetry.log("ceiling", tools=sorted(ceiling), confirm=needs and self.confirm_ceiling, outside=outside)
         if not (needs and self.confirm_ceiling):
             return True
         why = ("it can pay invoices" if "pay_invoice" in ceiling else "") + \
               (" and " if "pay_invoice" in ceiling and outside else "") + \
               (f"it can mail {', '.join(outside)} outside your company" if outside else "")
-        req = ApprovalRequest("start", {}, f"{line} Start? ({why})", [line], [], kind="ceiling")
+        req = ApprovalRequest("start", {}, f"{line} Start? ({why})", [line], [], kind="ceiling",
+                              card={"headline": "Start this request?", "lines": [line, *left] if left else [line]})
         return self._decider(req) == "approve"
 
     def _agent(self, world, tracker, executor, chat_only: bool) -> None:
@@ -403,6 +414,8 @@ class ChatTurn:
                       tool_calls=len(rt.trace), blocked=sum(1 for t in rt.trace if not t["ok"]))
         session.history += [{"role": "user", "text": self.prompt}, {"role": "assistant", "text": final}]
         self.emit({"type": "answer", "text": final, "by": self.agent, "chat_only": chat_only})
+        if getattr(executor, "suggestions", None):
+            self.emit({"type": "suggest", "prompts": list(executor.suggestions)})
 
     @staticmethod
     def _scripted_answer(rt: Runtime) -> str:

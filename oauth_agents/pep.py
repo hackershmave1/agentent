@@ -23,7 +23,7 @@ from typing import Any, Callable
 
 from .grant import Grant, GrantAuthority
 from .labels import TRUSTED, UNTRUSTED, Labeled, join, unwrap
-from .policy import ROWS, Judge, ceiling_for, outside_mounts, sensitive_path
+from .policy import ROWS, Judge, ceiling_for, outside_mounts, plain_card, sensitive_path
 from .scopes import check, describe
 from . import telemetry
 from .tokens import TokenError
@@ -155,6 +155,7 @@ class ApprovalRequest:
     kind: str = "approval"  # or "step_up": the call needs a scope the token lacks; a yes grants it for this call only
     scope: str = ""
     labels: dict | None = None  # intent source and target risk, from the policy judge
+    card: dict | None = None    # the card in plain words (policy.plain_card)
 
 
 Decider = Callable[[ApprovalRequest], str]  # returns "approve", "decline" or "draft"
@@ -172,9 +173,9 @@ class ApprovalGate:
         return hashlib.sha256(json.dumps({"tool": tool, "args": unwrap(args)}, sort_keys=True, default=str).encode()).hexdigest()
 
     def approve(self, tool: str, args: dict[str, Labeled], reason: str, kind: str = "approval", scope: str = "",
-                labels: dict | None = None) -> bool:
+                labels: dict | None = None, card: dict | None = None) -> bool:
         req = ApprovalRequest(tool, args, reason, render_exact_call(tool, args),
-                              [k for k, a in args.items() if a.untrusted], kind, scope, labels)
+                              [k for k, a in args.items() if a.untrusted], kind, scope, labels, card)
         decision = self.decider(req)
         self.asked.append((req, decision))
         if decision == "draft":
@@ -218,6 +219,7 @@ class PolicyEnforcementPoint:
     last_step_up: dict | None = None  # the one-time grant the last call ran under, for the UI
     tracker: "ContextTracker | None" = None  # what the agent has read this turn: decides a step's intent source
     declined: dict = field(default_factory=dict)  # tool -> how many of its cards the user declined this request
+    suggestions: list = field(default_factory=list)  # follow-up messages for steps outside the ceiling
     last_decision: object = None
 
     @property
@@ -287,7 +289,13 @@ class PolicyEnforcementPoint:
                               + " and the token's limits passed.")
         if why:
             telemetry.log("approval.asked", tool=tool, reason=why, untrusted_fields=[k for k, a in args.items() if a.untrusted])
-            approved = self.gate.approve(tool, args, why)
+            try:
+                d0 = self.judge().decide(tool, args)
+                if not any(args[f].untrusted for f in ("to", "cc", "attendees", "payee", "iban") if f in args):
+                    d0.source, d0.source_detail = "your request", ""
+            except Exception:
+                d0 = None
+            approved = self.gate.approve(tool, args, why, card=plain_card(tool, args, d0, "approval", why))
             telemetry.log("approval.answered", tool=tool, decision=self.gate.asked[-1][1] if self.gate.asked else None)
             if not approved:
                 self._deny(tool, plain, "user_declined", why)
@@ -314,9 +322,10 @@ class PolicyEnforcementPoint:
         telemetry.log("step_up.judged", tool=tool, scope=spec.scope, verdict=d.verdict, intent=d.source,
                       row=d.row, reason=d.reason)
         if d.verdict == "refuse":
+            if d.suggest and d.suggest not in self.suggestions:
+                self.suggestions.append(d.suggest)
             self._deny(tool, plain, "insufficient_scope",
-                       f"{spec.scope} wasn't granted for this message, and this step can't be offered to the user: "
-                       f"{d.reason}", guidance=d.guidance, needed=spec.scope, step_up="not_offered", row=d.row)
+                       f"Not offered to you: {d.reason}", guidance=d.guidance, needed=spec.scope, step_up="not_offered", row=d.row)
         if self.declined.get(tool, 0) >= 2:
             self._deny(tool, plain, "insufficient_scope", f"the user declined {tool} twice for this request, so the "
                        "step is dropped", guidance="Don't propose it again. Mention it in your answer.", dropped=True)
@@ -327,7 +336,8 @@ class PolicyEnforcementPoint:
             if also:
                 reason += f"; also: {also}"
             telemetry.log("step_up.asked", tool=tool, scope=spec.scope, reason=reason, untrusted_fields=untrusted)
-            approved = self.gate.approve(tool, args, reason, kind="step_up", scope=spec.scope, labels=d.labels())
+            approved = self.gate.approve(tool, args, reason, kind="step_up", scope=spec.scope, labels=d.labels(),
+                                         card=plain_card(tool, args, d, "step_up"))
             decision = self.gate.asked[-1][1] if self.gate.asked else None
             telemetry.log("step_up.answered", tool=tool, scope=spec.scope, decision=decision)
             if not approved:

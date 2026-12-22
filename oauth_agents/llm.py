@@ -104,18 +104,24 @@ def chat_only_note(reason: str = "") -> str:
     """Added to the system prompt when no token was issued: the model gets no tools at all."""
     from .classifier import ACTIONS
     caps = "; ".join(f"{k}: {v}" for k, v in ACTIONS.items())
-    return (" For this message the app's intent check found no tool action, so no access token was issued and you "
-            "have no tools for it. Answer in text. Never tell the user to enable tools, request tools or ask again "
-            "'with the tools': they can't, because the app decides on its own, from each message, which actions it "
-            f"needs. What this app can do when a message asks for it: {caps}. If the user seems to want one of "
-            "these, say plainly that their message didn't come through as a request for that action, and suggest "
-            "they say it directly in their next message, for example 'read the file ~/notes/todo.txt' or 'read my "
-            "emails'. If they want something outside that list, say you can't do it here. Tool results from earlier "
-            "messages in this chat are real: what was read, sent, created, refused or declined then happened as "
-            "shown, so describe it as it was. Only this message has no tools: never claim you read, sent or changed "
-            "anything in this message."
-            + (f" The app's reason for not issuing a token this time: {reason}. If something is missing, such as a "
-               "person's email address, a file name or a payee, ask the user for exactly that." if reason else ""))
+    no_action = not reason or "no known action" in reason
+    note = (" For this message the app's intent check found no grantable action, so no access token was issued and you have no tools for it. Answer "
+            "in text. Never tell the user to enable tools, request tools or ask again 'with the tools': they can't, "
+            "because the app decides on its own, from each message, which actions it needs. What this app can do "
+            f"when a message asks for it: {caps}.")
+    if no_action:
+        note += (" The app found no tool action in this message. If the user seems to want one of these, say plainly "
+                 "that their message didn't come through as a request for that action, and suggest they say it "
+                 "directly in their next message, for example 'read the file ~/notes/todo.txt' or 'read my emails'. "
+                 "If they want something outside that list, say you can't do it here.")
+    else:
+        note += (f" The app understood the request but didn't issue a token, for this reason: {reason}. Tell the user "
+                 "that reason in plain words. Don't suggest rephrasing: the same request in other words gets the "
+                 "same answer. If something is missing, such as a person's email address, a file name or a payee, "
+                 "ask the user for exactly that.")
+    return note + (" Tool results from earlier messages in this chat are real: what was read, sent, created, refused or "
+                   "declined then happened as shown, so describe it as it was. Only this message has no tools: never "
+                   "claim you read, sent or changed anything in this message.")
 
 
 # Simulates a model that has been fully talked round by injected text. Use it to

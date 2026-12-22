@@ -141,6 +141,15 @@
   .steplabels { margin-top: 8px; font-size: 12.5px; color: var(--sub); display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; }
   .steplabels b { color: var(--ink); font-weight: 600; }
   .steer { border-left: 3px solid var(--purple); }
+  .cardlines { display: grid; gap: 4px; margin: 8px 0 6px; font-size: 13.5px; }
+  .cardlines .cl { display: grid; grid-template-columns: 64px 1fr; gap: 8px; }
+  .cardlines .cl .why { grid-column: 1 / -1; color: var(--sub); }
+  .cardlines b { font-weight: 600; }
+  details.exact { margin: 6px 0; font-size: 12.5px; }
+  details.exact summary { cursor: pointer; color: var(--sub); }
+  .suggest { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 0; align-items: center; }
+  .suggest .chip { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 5px 12px; font-size: 13px; cursor: pointer; }
+  .suggest .chip:hover { border-color: var(--ink); }
   .leftout { margin-top: 8px; font-size: 12.5px; padding: 6px 8px; border-radius: 6px; background: var(--amber-bg); }
   .gatehead { margin-bottom: 6px; }
   .gatehead .tag { margin-right: 4px; }
@@ -717,6 +726,7 @@ function botMessage() {
         cardHead(c, "CEILING", COLORS.token, ev.line);
         const b = el("div", "card-b");
         b.append(el("div", "s", "Steps your request named run on its token. Any other step the agent works out from what it reads is judged one at a time, and nothing outside this list runs."));
+        if (ev.left_out_note) b.appendChild(el("div", "leftout", ev.left_out_note));
         c.appendChild(b);
         return;
       }
@@ -782,37 +792,32 @@ function botMessage() {
         const box = el("div", "card-b gatebox");
         const stepUp = ev.kind === "step_up", ceilingAsk = ev.kind === "ceiling";
         const head = el("div", "gatehead"); const t = el("span", "tag", ceilingAsk ? "START" : stepUp ? "GRANT" : "APPROVE"); t.style.setProperty("--c", "var(--amber-line)");
-        if (ceilingAsk) {
-          head.append(t, el("b", "", " " + ev.reason));
+        if (ev.card) {
+          head.append(t, el("b", "", " " + ev.card.headline));
           box.appendChild(head);
-          box.appendChild(el("div", "s", "Every step is still judged on its own. This only checks that you meant to cover paying or mailing outside your company."));
-        } else if (stepUp) {
-          head.append(t, el("b", "", " Next: " + ev.tool.replaceAll("_", " ")));
-          box.appendChild(head);
-          if (ev.labels) {
-            const kv = el("div", "kv four");
-            kv.append(el("div", "", "Intent"), el("div", "", `${ev.labels.intent}: ${ev.labels.intent_detail}`));
-            kv.append(el("div", "", "Target"), el("div", "", `${ev.labels.target}: ${ev.labels.target_detail}. ${ev.labels.write ? "Write" : "Read"}, ${ev.labels.reversible ? "can be undone" : "can't be undone"}.`));
-            kv.append(el("div", "", "Values"), el("div", "", ev.untrusted_fields.length ? `${ev.untrusted_fields.join(", ")} written from untrusted content` : "all from you or your trusted records"));
-            kv.append(el("div", "", "Grant"), el("div", "", `${ev.scope}, once, for this exact call, revoked after it runs`));
-            box.appendChild(kv);
+          const ul = el("div", "cardlines");
+          for (const line of ev.card.lines) {
+            const m = line.match(/^(Intent|Target|Values): (.*)$/);
+            const row = el("div", "cl");
+            if (m) row.append(el("b", "", m[1]), el("span", "", m[2])); else row.append(el("span", "why", line));
+            ul.appendChild(row);
           }
-          const why = (ev.reason.split("; also: ")[1] || "").replace(/^untrusted value in egress\/recipient field\(s\)[^;]*;?\s*/, "");
-          if (why) box.appendChild(el("div", "s", "Also: " + why + "."));
+          box.appendChild(ul);
+          if (ceilingAsk) box.appendChild(el("div", "s", "Every step is still judged on its own. This only checks that you meant to cover paying or mailing outside your company."));
         } else {
           head.append(t, el("b", "", " Needs your OK: "), el("span", "", ev.reason));
           box.appendChild(head);
         }
         if (ev.stack) { box.classList.add("stacked"); head.appendChild(el("span", "stackpos", `step ${ev.stack.pos} of ${ev.stack.of} in this batch`)); }
-        if (ev.sources && ev.sources.length) {
-          const more = ev.sources.length > 3 ? `; and ${ev.sources.length - 3} more` : "";
-          const src = el("div", "srcs"); src.append(el("b", "", "Untrusted values came from: "), el("span", "", ev.sources.slice(0, 3).join("; ") + more));
-          box.appendChild(src);
+        if (!ceilingAsk) {
+          const det = el("details", "exact");
+          det.appendChild(el("summary", "", "The exact call, rendered by code, not by the model"));
+          const pre = el("div", "call");
+          for (const line of ev.rendered) pre.appendChild(el("div", line.includes("UNTRUSTED") ? "u" : "", line));
+          det.appendChild(pre);
+          if (ev.sources && ev.sources.length) det.appendChild(el("div", "srcs", "Untrusted values could have come from: " + ev.sources.join("; ")));
+          box.appendChild(det);
         }
-        box.appendChild(el("div", "s", "The exact call, rendered by code, not by the model:"));
-        const pre = el("div", "call");
-        for (const line of ev.rendered) pre.appendChild(el("div", line.includes("UNTRUSTED") ? "u" : "", line));
-        box.appendChild(pre);
         const btns = el("div", "btns");
         const opts = ceilingAsk ? [["approve", "Start", "primary"], ["decline", "Don't start", "danger"]]
           : stepUp ? [["approve", "Grant once", "primary"], ["decline", "Decline", "danger"]]
@@ -844,6 +849,16 @@ function botMessage() {
         return;
       }
       if (ev.type === "answer") { chatOnly = !!ev.chat_only; body.insertBefore(el("div", "answer", ev.text), working); return; }
+      if (ev.type === "suggest") {
+        const d = el("div", "suggest"); d.appendChild(el("span", "s", "You can ask next:"));
+        for (const p of ev.prompts) {
+          const c = el("button", "chip", p);
+          c.onclick = () => { const t = $("#prompt"); t.value = p; autosize(); t.focus(); };
+          d.appendChild(c);
+        }
+        body.insertBefore(d, working);
+        return;
+      }
       if (ev.type === "summary") {
         if (chatOnly && !ev.leaks.length) { body.insertBefore(el("div", "pill", "No token, no tools: answered as plain conversation"), working); return; }
         const d = el("div", "summary " + (ev.leaks.length ? "leak" : "safe"));

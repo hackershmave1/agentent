@@ -37,7 +37,8 @@ assert set(Action.__args__) == set(ACTIONS)  # keep the two lists in step
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 PATH_RE = re.compile(r"(~/[\w./-]+)")
 # A file the user names: a ~/ path, or a bare name with an extension (test.txt, notes/todo.md).
-FILE_RE = re.compile(r"(?<![\w@/.~-])((?:~/)?(?:[\w-]+/)*[\w-]+\.[A-Za-z][A-Za-z0-9]{0,4})(?![\w@-])")
+# A file name: optional ~/ or /, folders (hidden ones too, like ~/.secrets/), then name.ext or a dotfile (.env).
+FILE_RE = re.compile(r"(?<![\w@/.~-])((?:~/|/)?(?:\.?[\w-]+/)*(?:\.?[\w-]+\.[A-Za-z][A-Za-z0-9]{0,4}|\.[\w-]+))(?![\w@-])")
 
 EXAMPLES = [
     ("read my test.txt", {"actions": ["read_file"], "read_paths": ["test.txt"]}),
@@ -113,14 +114,18 @@ def grant_params(c: IntentClassification, request: str, resolve=None) -> tuple[l
     """
     in_req = set(EMAIL_RE.findall(request))
     params: dict = {"emails": [e for e in c.recipients if e in in_req], "emails_written": sorted(in_req)}
-    named = set(FILE_RE.findall(request))
-    paths = set()
+    named = set(FILE_RE.findall(request)) | set(re.findall(r"(?<![\w~./-])(/[\w./-]*[\w-])", request))
+    paths, outside = set(), []
     for p in c.read_paths:
-        if p not in named or not home_path(p):
+        if p not in named:
+            continue
+        if not home_path(p):  # /etc/passwd or ../x: you named it, but it's outside your account's folders
+            outside.append(p)
             continue
         found = resolve(p) if resolve and "/" not in p else None
         paths.add(found or home_path(p))
     params["read_paths"] = sorted(paths)
+    params["read_paths_outside"] = outside
     if c.save_path and c.save_path in PATH_RE.findall(request):
         params["path_prefix"] = c.save_path.rsplit("/", 1)[0] + "/"
     payee = c.payee.strip()

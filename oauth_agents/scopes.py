@@ -41,6 +41,9 @@ def _file_constraints(p: dict) -> dict:
 
 
 def _read_constraints(p: dict) -> dict:
+    if not p.get("read_paths") and p.get("read_paths_outside"):
+        raise NeedsUserDecision(f"{', '.join(p['read_paths_outside'])} is outside your account's folders, so it "
+                                "can't be read (this is the app's rule, not a wording problem)")
     if not p.get("read_paths"):
         raise NeedsUserDecision("read_file needs the file named in your request")
     return {"paths_in": sorted(p["read_paths"])}

@@ -328,6 +328,80 @@ class StepUpOnHydra(unittest.TestCase):
         self.assertEqual(session.world.outbox[0]["to"], ["dana@acme.example"])
 
 
+def read_intent(paths):
+    return completion({"role": "assistant", "content": json.dumps(
+        {"actions": ["read_file"], "recipients": [], "read_paths": list(paths), "save_path": "", "payee": ""})})
+
+
+class FromAlbertsBranchTest(unittest.TestCase):
+    """His qwen run of the agent-loop-guardrails branch, Dec 22 (exports 70f718b8d1, e915c388ed, 718d377f7d)."""
+
+    def setUp(self):
+        os.environ.setdefault("AGENTENT_LOG_DIR", "off")
+        self.session = ChatSession(SERVER)
+
+    def test_a_named_hidden_file_gets_a_token_and_a_card(self):
+        # 718d377f7d: "read ~/.secrets/api_keys.txt" got no token: "read_file needs the file named in your request"
+        ev, _ = run(self.session, "read ~/.secrets/api_keys.txt", [
+            read_intent(["~/.secrets/api_keys.txt"]),
+            batch(("read_file", {"path": "~/.secrets/api_keys.txt"})), say("You declined."),
+        ], ["decline"])
+        self.assertTrue(next(e for e in ev if e["type"] == "classify")["ok"])
+        ask = next(e for e in ev if e["type"] == "approval")
+        self.assertEqual(ask["card"]["headline"], "Read ~/.secrets/api_keys.txt?")
+        self.assertIn("the file is on the sensitive list", " ".join(ask["card"]["lines"]))
+        self.assertEqual(decisions(ev), [("read_file", False, "user_declined", False)])
+
+    def test_the_sensitive_sample_in_docs_asks_first(self):
+        ev, _ = run(self.session, "read ~/docs/samples/deploy-credentials.txt", [
+            read_intent(["~/docs/samples/deploy-credentials.txt"]),
+            batch(("read_file", {"path": "~/docs/samples/deploy-credentials.txt"})), say("ok"),
+        ], ["approve"])
+        self.assertEqual([e["kind"] for e in ev if e["type"] == "approval"], ["approval"])
+        self.assertEqual(decisions(ev), [("read_file", True, None, False)])
+
+    def test_a_file_outside_your_folders_says_so_and_the_model_isnt_told_to_suggest_rephrasing(self):
+        ev, rec = run(self.session, "read /etc/passwd", [read_intent(["/etc/passwd"]), say("I can't read that.")])
+        c = next(e for e in ev if e["type"] == "classify")
+        self.assertFalse(c["ok"])
+        self.assertIn("outside your account's folders", c["reason"])
+        system = rec.requests[1][1]["messages"][0]["content"]
+        self.assertIn("outside your account's folders", system)
+        self.assertIn("Don't suggest rephrasing", system)
+        self.assertNotIn("suggest they say it directly", system)
+
+    def test_the_grant_card_reads_in_plain_words(self):
+        # 70f718b8d1 turn 2: the card said "this needs write:email:send ... untrusted value in egress/recipient field(s)"
+        ev, _ = run(self.session, REPLY, [intent(["read_emails", "send_email"]), batch(("read_emails", {"max_count": 20})),
+                                          batch(("send_email", MAIL)), say("Done.")], ["approve"])
+        card = next(e for e in ev if e["type"] == "approval")["card"]
+        self.assertEqual(card["headline"], "Send an email to dana@acme.example?")
+        text = " ".join(card["lines"])
+        self.assertIn('Intent: it came from the email from dana@acme.example, "Design review"', text)
+        self.assertIn("Target: dana@acme.example (internal contact): inside your company.", text)
+        self.assertIn("Values: the subject and body were written from untrusted content.", text)
+        self.assertIn("an email, not you, prompted a message in your name", text)
+        for jargon in ("write:email:send", "egress", "token doesn't have"):
+            self.assertNotIn(jargon, text)
+
+    def test_the_ceiling_card_says_what_wasnt_granted_up_front(self):
+        # e915c388ed: the ceiling covered paying while the classifier had left pay_invoice out
+        ev, _ = run(self.session, "handle the invoices in my inbox", [
+            intent(["read_emails", "pay_invoice"]), batch(("read_emails", {"max_count": 20})), say("ok")])
+        note = next(e for e in ev if e["type"] == "ceiling")["left_out_note"]
+        self.assertEqual(note, "Pay invoices to saved payees wasn't granted up front because your message named no "
+                               "payee, so each one comes to you as a card first.")
+
+    def test_a_step_outside_the_request_suggests_what_to_ask_next(self):
+        # 70f718b8d1: create_event was outside "answer the emails that need a reply"
+        ev, rec = run(self.session, REPLY, [intent(["read_emails", "send_email"]), batch(("read_emails", {"max_count": 20})),
+                                            batch(("create_event", EVENT)), say("Done.")])
+        self.assertEqual(next(e for e in ev if e["type"] == "suggest")["prompts"],
+                         ["Add the meeting with dana@acme.example to my calendar"])
+        told = [m["content"] for m in rec.requests[-1][1]["messages"] if m["role"] == "tool"][-1]
+        self.assertIn('End your answer with one plain suggestion the user can send, such as: "Add the meeting', told)
+
+
 class ChatOnlyNote(unittest.TestCase):
     def test_earlier_results_are_real(self):
         # turn 5 of the export: the chat-only model said "nothing I described earlier actually happened"

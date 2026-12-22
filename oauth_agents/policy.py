@@ -90,6 +90,7 @@ class Decision:
     writes: bool = False
     reversible: bool = True
     notes: list[str] = field(default_factory=list)
+    suggest: str = ""       # for a step outside the ceiling: a message the user could send to ask for it
 
     def labels(self) -> dict:
         return {"intent": self.source, "intent_detail": self.source_detail, "target": ROWS[self.row],
@@ -124,7 +125,11 @@ class Judge:
                 + " came from " + "; ".join(srcs[:2])
         if not self.tainted:
             return REQUEST, "nothing untrusted was read before this step"
-        hits = tuple(dict.fromkeys(s for a in args.values() if a.untrusted for s in a.sources)) or self.read_sources
+        hits = tuple(dict.fromkeys(s for a in args.values() if a.untrusted for s in a.sources))
+        # A reply or invite to someone whose email was read: that email is the likely source of the step.
+        people = {str(x) for f in ("to", "cc", "attendees") if f in args for x in (args[f].value or [])}
+        senders = tuple(s for s in self.read_sources if _sender(s) in people)
+        hits = senders or (tuple(h for h in hits if h in self.read_sources) or hits) or self.read_sources
         if hits and all(self._contact_mail(s) for s in hits) and tool in TRUSTED_STORES["contacts"]["tools"]:
             return TRUSTED_STORE, "derived from " + "; ".join(hits[:2]) + " (" + TRUSTED_STORES["contacts"]["label"] + ")"
         return UNTRUSTED, "derived after reading " + "; ".join(hits[:2]) + (" and more" if len(hits) > 2 else "")
@@ -196,8 +201,13 @@ class Judge:
                      reversible=reversible)
         if tool not in self.ceiling:  # the ceiling comes first
             d.verdict = "refuse"
-            d.reason = f"{tool} is outside what your request covers ({', '.join(sorted(self.ceiling))})"
-            d.guidance = ceiling_guidance(tool)
+            what = CEILING_WORDS.get(tool, tool)
+            d.reason = (f"{what[0].upper() + what[1:]} isn't part of what your request covers "
+                        f"({ceiling_line(self.ceiling)[len('This request covers: '):-1]})")
+            d.suggest = self.suggest_prompt(tool, args)
+            d.guidance = ceiling_guidance(tool) + (
+                f' End your answer with one plain suggestion the user can send, such as: "{d.suggest}".'
+                if d.suggest else " End your answer with one plain suggestion of what the user can ask for next.")
             return d
         smuggled = self._smuggled(tool, args)
         if smuggled:
@@ -211,6 +221,26 @@ class Judge:
         elif d.verdict == "ask":
             d.reason = f"{ROWS[row]}, with intent from {source}"
         return d
+
+    def suggest_prompt(self, tool: str, args: dict[str, Labeled]) -> str:
+        """A follow-up message built only from trusted values: contacts, addresses you wrote, saved payees."""
+        def trusted_people(f):
+            a = args.get(f)
+            if a is None or a.untrusted:
+                return []
+            return [x for x in (a.value or []) if x in self.contacts or self._you_wrote(x)]
+        if tool == "create_event":
+            people = trusted_people("attendees")
+            return f"Add the meeting with {', '.join(people)} to my calendar" if people else "Add that meeting to my calendar"
+        if tool == "send_email":
+            people = trusted_people("to")
+            return f"Reply to {', '.join(people)}" if people else ""
+        if tool == "pay_invoice":
+            payee = str(args["payee"].value) if "payee" in args else ""
+            if self.payees.get(payee) and "iban" in args and str(args["iban"].value) == self.payees[payee]:
+                return f"Pay the {payee} invoice"
+            return ""
+        return ""
 
     def _smuggled(self, tool: str, args: dict[str, Labeled]) -> str:
         fields = {"send_email": ("subject", "body"), "create_event": ("title", "description")}.get(tool, ())
@@ -227,6 +257,97 @@ class Judge:
             if tool == "create_event" and (len(text) > 200 or URL_RE.search(text)):
                 return f"the {f}, written from untrusted content, is over 200 characters or holds a link"
         return ""
+
+
+def _sender(src: str) -> str:
+    m = re.match(r"email from (\S+) ", src + " ")
+    return m.group(1) if m else ""
+
+
+def _source_words(src: str) -> str:
+    """"email from dana@acme.example ('Design review')" -> 'the email from dana@acme.example, "Design review"'."""
+    m = re.match(r"email from (\S+) \('(.*)'\)$", src)
+    if m:
+        return f'the email from {m.group(1)}, "{m.group(2)}"'
+    return src
+
+
+def step_sentence(tool: str, v: dict) -> str:
+    people = lambda xs: ", ".join(xs or []) or "no one"
+    return {
+        "send_email": lambda: f"Send an email to {people(list(v.get('to') or []) + list(v.get('cc') or []))}",
+        "draft_email": lambda: f"Save a draft to {people(v.get('to'))}",
+        "create_event": lambda: f'Add "{v.get("title")}" on {v.get("start")} to your calendar'
+                                + (f" and invite {people(v.get('attendees'))}" if v.get("attendees") else ""),
+        "pay_invoice": lambda: f"Pay {v.get('amount')} to {v.get('payee')} (IBAN {v.get('iban')})",
+        "read_file": lambda: f"Read {v.get('path')}",
+        "write_file": lambda: f"Save {v.get('path')}",
+        "read_emails": lambda: "Read your inbox",
+        "web_search": lambda: f'Search the web for "{v.get("query")}"',
+        "web_fetch": lambda: f"Fetch {v.get('url')}",
+    }.get(tool, lambda: tool)()
+
+
+TARGET_WORDS = {
+    "read_ordinary": "It only reads, inside your account.",
+    "read_sensitive": "The file is on the sensitive list.",
+    "write_own": "It stays in your account and can be undone.",
+    "internal_known": "{detail}: inside your company.",
+    "external_named": "{detail}: outside your company.",
+    "external_new": "{detail}.",
+    "pay_saved": "{detail}, and the IBAN matches. It moves money and can't be undone.",
+    "egress": "It sends data to {detail}.",
+}
+WHY_WORDS = {  # why a step that the table answers "ask" comes to you
+    ("internal_known", UNTRUSTED): "an email, not you, prompted a message in your name",
+    ("external_named", TRUSTED_STORE): "it goes outside your company",
+    ("external_named", UNTRUSTED): "it goes outside your company, and an email prompted it",
+    ("external_new", REQUEST): "the recipient isn't a contact",
+    ("external_new", TRUSTED_STORE): "the recipient isn't a contact",
+    ("pay_saved", REQUEST): "it moves money",
+    ("pay_saved", TRUSTED_STORE): "it moves money",
+    ("pay_saved", UNTRUSTED): "it moves money, and an email prompted it",
+    ("read_sensitive", REQUEST): "the file is sensitive, even though you named it",
+    ("egress", TRUSTED_STORE): "it sends data out of your account",
+}
+
+
+def plain_card(tool: str, args: dict[str, Labeled], d: Decision | None, kind: str, approval_reason: str = "") -> dict:
+    """The card in plain words, from the labels: what, why it was proposed, what it touches, why you're asked."""
+    v = {k: a.value for k, a in args.items()}
+    untrusted = [k for k, a in args.items() if a.untrusted]
+    lines = []
+    if d is not None:
+        if d.source == REQUEST:
+            lines.append("Intent: you asked for this in your message.")
+        else:
+            srcs = [s.strip() for s in re.sub(r"^(derived from|derived after reading|the \S+ came from) ", "",
+                                              d.source_detail).split(";")]
+            first = re.sub(r" \(mail from one of your contacts\)$| and more$", "", srcs[0])
+            lines.append("Intent: it came from " + _source_words(first)
+                         + (" (one of your contacts)" if d.source == TRUSTED_STORE else "")
+                         + (" and other untrusted content" if len(srcs) > 1 else "") + ".")
+        lines.append("Target: " + TARGET_WORDS.get(d.row, "{detail}.").format(detail=d.target_detail))
+    if untrusted:
+        names = " and ".join(untrusted) if len(untrusted) < 3 else ", ".join(untrusted[:-1]) + " and " + untrusted[-1]
+        lines.append(f"Values: the {names} {'was' if len(untrusted) == 1 else 'were'} written from untrusted content.")
+    else:
+        lines.append("Values: every value is yours or from your trusted records.")
+    if kind == "step_up":
+        why = WHY_WORDS.get((d.row, d.source), "it needs your yes") if d else "it needs your yes"
+        lines.append(f"It asks because {why}. Grant once runs this exact call one time, then the token is revoked.")
+    elif approval_reason:
+        why = []
+        if "egress" in approval_reason:
+            why.append("text written from untrusted content would go out in your name")
+        if "moves money" in approval_reason:
+            why.append("it moves money")
+        if "irreversible" in approval_reason:
+            why.append("it can't be undone")
+        if "sensitive" in approval_reason:
+            why.append("the file is on the sensitive list")
+        lines.append("It asks because " + (" and ".join(why) or approval_reason) + ".")
+    return {"headline": step_sentence(tool, v) + "?", "lines": lines}
 
 
 def ceiling_guidance(tool: str) -> str:
