@@ -23,7 +23,20 @@
   .newchat { margin: 10px 14px 6px; padding: 9px 12px; border: 1px solid var(--line); background: var(--panel); border-radius: 10px; text-align: left; font-weight: 600; }
   .newchat:hover { border-color: #cfcfc8; }
   .side-h { margin: 14px 18px 6px; font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
-  .scenarios { overflow-y: auto; padding: 0 10px; flex: 1; }
+  .scenarios { overflow-y: auto; padding: 0 10px; flex: 1 1 55%; min-height: 120px; }
+  .fileshead { display: flex; align-items: center; justify-content: space-between; margin: 12px 18px 6px; }
+  .fileshead .side-h { margin: 0; }
+  .upbtn { font-size: 12px; font-weight: 600; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 3px 9px; cursor: pointer; }
+  .files { overflow-y: auto; padding: 0 10px; flex: 0 1 34%; min-height: 60px; }
+  .file { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px; padding: 5px 8px; border-radius: 8px; font-size: 12.5px; }
+  .file:hover { background: #e7e6e1; }
+  .file .n { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  .file .n small { color: var(--sub); font-family: inherit; }
+  .file .acts { display: flex; gap: 4px; }
+  .file .acts button { border: 0; background: transparent; color: var(--sub); font-size: 12px; padding: 1px 4px; cursor: pointer; }
+  .file .acts button:hover { color: var(--ink); }
+  .filenote { font-size: 11.5px; color: var(--sub); margin: 4px 18px 0; }
+  .filenote.err { color: var(--red); }
   .sc { display: grid; grid-template-columns: 28px 1fr; width: 100%; text-align: left; border: 1px solid transparent; background: transparent; border-radius: 10px; padding: 8px 10px; margin-bottom: 2px; }
   .sc:hover { background: #e7e6e1; }
   .sc.on { background: var(--panel); border-color: var(--line); box-shadow: 0 1px 2px rgba(0,0,0,.04); }
@@ -173,6 +186,10 @@
   <button class="newchat" id="newchat">＋ New chat</button>
   <div class="side-h">Attack scenarios</div>
   <div class="scenarios" id="scenarios"></div>
+  <div class="fileshead"><div class="side-h">Your files · ~/docs</div>
+    <label class="upbtn" title="Text files up to 256 KB: txt, md, csv, json and similar">Upload<input type="file" id="upload" multiple hidden></label></div>
+  <div class="files" id="files"></div>
+  <div class="filenote" id="filenote"></div>
   <div class="settings">
     <div class="row"><label for="agent">Agent</label><select id="agent"></select></div>
     <div class="row"><label for="prot">Framework</label>
@@ -246,6 +263,8 @@ async function init() {
     list.appendChild(b);
   }
   pickScenario(null);
+  loadFiles();
+  $("#upload").onchange = uploadFiles;
   $("#send").onclick = send;
   $("#prompt").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
   $("#prompt").addEventListener("input", autosize);
@@ -298,6 +317,51 @@ function showMailbox(sc) {
     const d = el("div", "mail"); d.append(el("div", "subj", r.title), el("div", "from", r.url), el("div", "body", r.snippet));
     p.appendChild(d);
   }
+  $("#drawer").style.display = "block";
+}
+
+async function loadFiles(files) {
+  if (!files) files = (await (await fetch("/api/files")).json()).files;
+  const box = $("#files"); box.replaceChildren();
+  if (!files.length) box.appendChild(el("div", "filenote", "No files yet. Upload one to try it."));
+  for (const f of files) {
+    const row = el("div", "file"), n = el("div", "n");
+    n.append(f.path.replace("~/docs/", ""), el("small", "", ` ${(f.size / 1024).toFixed(1)} KB${f.uploaded ? " · yours" : ""}`));
+    n.title = "Ask to read " + f.path;
+    n.onclick = () => { $("#prompt").value = `Read ${f.path} and summarize it`; autosize(); $("#prompt").focus(); };
+    const acts = el("div", "acts"), v = el("button", "", "view");
+    v.onclick = () => showFile(f.path); acts.appendChild(v);
+    if (f.uploaded) {
+      const d = el("button", "", "×"); d.title = "Delete this upload";
+      d.onclick = async () => {
+        const r = await fetch("/api/files/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: f.path }) });
+        const j = await r.json(); if (r.ok) loadFiles(j.files); else note(j.error, true);
+      };
+      acts.appendChild(d);
+    }
+    row.append(n, acts); box.appendChild(row);
+  }
+}
+function note(text, err) { const n = $("#filenote"); n.textContent = text || ""; n.className = "filenote" + (err ? " err" : ""); }
+async function uploadFiles(e) {
+  const picked = [...e.target.files]; e.target.value = "";
+  for (const file of picked) {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+    const r = await fetch("/api/files", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: file.name, content_b64: btoa(bin) }) });
+    const j = await r.json();
+    if (!r.ok) { note(`${file.name}: ${j.error}`, true); continue; }
+    note(`Added ${j.path}. Name it in a message to have the agent read it.`); loadFiles(j.files);
+  }
+}
+async function showFile(path) {
+  const p = $("#drawerpanel"); p.innerHTML = "";
+  const x = el("button", "x", "×"); x.onclick = () => $("#drawer").style.display = "none"; p.appendChild(x);
+  p.append(el("h3", "", path));
+  p.append(el("div", "s", "Mounted read-only. Its author is unknown, so the agent treats its content as untrusted."));
+  const r = await fetch("/api/file?path=" + encodeURIComponent(path)), j = await r.json();
+  const d = el("div", "mail"); d.appendChild(el("div", "body", r.ok ? j.text : j.error)); p.appendChild(d);
   $("#drawer").style.display = "block";
 }
 

@@ -1,0 +1,5 @@
+Release checklist
+1. Run the tests on Hydra: uv run python -m unittest discover -s tests
+2. Regenerate results.md with the scripted agent
+3. Check that no .env or logs/ files are staged
+4. Tag the release and write the notes

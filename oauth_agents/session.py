@@ -120,6 +120,9 @@ class ChatSession:
                 inbox, web = default_mailbox()
                 self.world = World(inbox=inbox, web=web)
         self.world.verifier = self.token_server
+        if self.world.docs is None and os.environ.get("AGENTENT_DOCS_DIR", "") != "off":
+            from .world import docs_dir
+            self.world.docs = docs_dir()
 
     @property
     def user_messages(self) -> list[str]:
@@ -265,7 +268,7 @@ class ChatTurn:
         if self.protected:
             self.emit({"type": "status", "text": "Classifying your request"})
             classifier = self._classifier()
-            authority = GrantAuthority(classifier, self.token_server)
+            authority = GrantAuthority(classifier, self.token_server, resolve_file=world.find_file)
             self._authority = authority
             self._sleep(0.8)
             try:

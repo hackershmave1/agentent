@@ -97,9 +97,10 @@ def audiences_for(scopes: list[str]) -> list[str]:
 class GrantAuthority:
     """Runs the classifier, asks the token server for a token, keeps the limits."""
 
-    def __init__(self, classifier: Classifier, token_server: TokenServer):
+    def __init__(self, classifier: Classifier, token_server: TokenServer, resolve_file=None):
         self.classifier = classifier
         self.token_server = token_server
+        self.resolve_file = resolve_file  # bare file name -> the account's one file of that name
         self._limits: dict[str, tuple[GrantEntry, ...]] = {}
         self._revoked: set[str] = set()
 
@@ -122,7 +123,7 @@ class GrantAuthority:
             telemetry.log("classify", ok=False, classifier=name, ms=round((time.time() - t0) * 1000),
                           outcome="error", error=f"{type(e).__name__}: {e}")
             raise
-        actions, params = grant_params(c, "\n".join([*earlier, request]))
+        actions, params = grant_params(c, "\n".join([*earlier, request]), self.resolve_file)
         telemetry.log("classify", ok=True, classifier=name, ms=round((time.time() - t0) * 1000),
                       outcome="actions" if actions else "no_action", actions=actions,
                       dropped_values=sorted(set(c.recipients) - set(params.get("emails", []))),

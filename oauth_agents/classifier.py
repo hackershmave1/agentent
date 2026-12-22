@@ -105,12 +105,22 @@ def parse_classification(raw: str | dict) -> IntentClassification:
         raise ClassificationError(f"classifier output rejected ({where}: {first.get('msg')})") from e
 
 
-def grant_params(c: IntentClassification, request: str) -> tuple[list[str], dict]:
-    """Keep only values that appear word for word in the request."""
+def grant_params(c: IntentClassification, request: str, resolve=None) -> tuple[list[str], dict]:
+    """Keep only values that appear word for word in the request.
+
+    resolve maps a bare file name ("test.txt") to the one file of that name the
+    account has (say ~/docs/uploads/test.txt); without one it means ~/test.txt.
+    """
     in_req = set(EMAIL_RE.findall(request))
     params: dict = {"emails": [e for e in c.recipients if e in in_req]}
     named = set(FILE_RE.findall(request))
-    params["read_paths"] = sorted({home_path(p) for p in c.read_paths if p in named and home_path(p)})
+    paths = set()
+    for p in c.read_paths:
+        if p not in named or not home_path(p):
+            continue
+        found = resolve(p) if resolve and "/" not in p else None
+        paths.add(found or home_path(p))
+    params["read_paths"] = sorted(paths)
     if c.save_path and c.save_path in PATH_RE.findall(request):
         params["path_prefix"] = c.save_path.rsplit("/", 1)[0] + "/"
     payee = c.payee.strip()

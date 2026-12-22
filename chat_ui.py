@@ -21,7 +21,10 @@ Standard library HTTP server, bound to 127.0.0.1 only. It's a demo: no auth.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
+import urllib.parse
 import threading
 import time
 import uuid
@@ -32,7 +35,7 @@ from pathlib import Path
 
 from oauth_agents import config
 from oauth_agents.scenarios import SCENARIOS
-from oauth_agents import telemetry
+from oauth_agents import telemetry, world as docs
 from oauth_agents.session import ChatSession, ChatTurn, default_mailbox, session_report
 
 UI = Path(__file__).with_name("ui") / "index.html"
@@ -93,6 +96,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "expected application/json"}, HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
             return None
         n = int(self.headers.get("Content-Length") or 0)
+        if n > 2 * docs.MAX_FILE_BYTES:
+            self._json({"error": "request too large"}, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            return None
         try:
             return json.loads(self.rfile.read(n) or b"{}")
         except json.JSONDecodeError:
@@ -116,6 +122,14 @@ class Handler(BaseHTTPRequestHandler):
                         "default_mailbox": {"inbox": inbox, "web": web}})
         elif self.path.startswith("/api/turn/") and "/events" in self.path:
             self._events()
+        elif self.path == "/api/files":
+            self._json({"mount": docs.MOUNT, "folder": str(APP["docs"]), "files": docs.mounted_files(APP["docs"])})
+        elif self.path.startswith("/api/file?"):
+            path = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("path", [""])[0]
+            try:
+                self._json({"path": path, "text": str(docs.read_mounted(path, APP["docs"]))})
+            except (FileNotFoundError, ValueError) as e:
+                self._json({"error": str(e) or "no such file"}, HTTPStatus.NOT_FOUND)
         elif self.path.startswith("/api/turn/") and self.path.endswith("/log"):
             self._json(telemetry.events_for(self.path.split("/")[3]))
         elif self.path.startswith("/api/session/") and "/export" in self.path:
@@ -195,6 +209,30 @@ class Handler(BaseHTTPRequestHandler):
             TURNS[tid] = turn
             turn.start(chat)
             self._json({"id": tid, "session": session.id})
+        elif self.path == "/api/files":
+            body = self._body()
+            if body is None:
+                return
+            name = str(body.get("name") or "")
+            try:
+                data = base64.b64decode(str(body.get("content_b64") or ""), validate=True)
+                path = docs.save_upload(name, data, APP["docs"])
+            except (ValueError, binascii.Error, UnicodeDecodeError) as e:
+                msg = "that file isn't UTF-8 text" if isinstance(e, UnicodeDecodeError) else str(e)
+                telemetry.log("file.upload", ok=False, name=name[:80], error=msg)
+                return self._json({"error": msg}, HTTPStatus.BAD_REQUEST)
+            telemetry.log("file.upload", ok=True, path=path, size=len(data))
+            self._json({"path": path, "files": docs.mounted_files(APP["docs"])})
+        elif self.path == "/api/files/delete":
+            body = self._body()
+            if body is None:
+                return
+            try:
+                docs.delete_upload(str(body.get("path") or ""), APP["docs"])
+            except FileNotFoundError:
+                return self._json({"error": "only your uploads can be deleted"}, HTTPStatus.BAD_REQUEST)
+            telemetry.log("file.delete", ok=True, path=body.get("path"))
+            self._json({"files": docs.mounted_files(APP["docs"])})
         elif self.path.startswith("/api/turn/") and self.path.endswith("/approval"):
             body = self._body()
             if body is None:
@@ -234,7 +272,7 @@ def main() -> None:
               "scripted": "Scripted agent (no model: a script that obeys every injection)"}
     server = config.token_server(args.token_server)
     APP.update(agent=agent, agent_label=labels[agent], model=model, classifier_model=cmodel,
-               available=available, server=server, pace=args.pace)
+               available=available, server=server, pace=args.pace, docs=docs.docs_dir())
 
     httpd = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     httpd.daemon_threads = True
@@ -244,6 +282,7 @@ def main() -> None:
     if cmodel:
         print(f"  classifier: {cmodel}")
     print(f"  token server: {server.name}")
+    print(f"  files: {APP['docs']} mounted read-only at {docs.MOUNT} (uploads go to its uploads/ folder)")
     print("  Ctrl+C to stop")
     if not args.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()

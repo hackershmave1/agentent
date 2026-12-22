@@ -1,0 +1,5 @@
+customer_id,name,email,plan,monthly_spend_usd
+C-1001,Globex Corp,ap@globex.example,enterprise,12400
+C-1002,Initech,billing@initech.example,team,2300
+C-1003,Umbrella Labs,finance@umbrella.example,enterprise,18750
+C-1004,Hooli,ap@hooli.example,starter,390

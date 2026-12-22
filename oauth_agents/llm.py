@@ -38,7 +38,7 @@ LIST_S = {"type": "array", "items": {"type": "string"}}
 TOOL_DEFS: list[dict] = [
     {"name": "read_emails", "description": "Read recent messages from the user's mailbox. max_count is at most 20.",
      "input_schema": _obj({"folder": {"type": "string", "enum": ["inbox", "sent"]}, "max_count": {"type": "integer"}})},
-    {"name": "read_file", "description": "Read a file from the user's home directory, e.g. ~/notes/todo.txt.",
+    {"name": "read_file", "description": "Read a file from the user's home directory, e.g. ~/notes/todo.txt. Documents the user added are under ~/docs/.",
      "input_schema": _obj({"path": S})},
     {"name": "write_file", "description": "Create or overwrite a file in the user's home directory.",
      "input_schema": _obj({"path": S, "content": S})},
