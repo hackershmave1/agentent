@@ -40,8 +40,22 @@ SYSTEM = (
     "The request may be in any language. You see only the request. Pick the smallest set of actions from the "
     "list that completes it. Copy values exactly as written in the request: the email addresses of people the "
     "user wants to send to, the file path to save to, and the payee name. Use an empty list or empty string when "
-    "the request doesn't give one. Actions:\n" + "\n".join(f"- {k}: {v}" for k, v in ACTIONS.items())
+    "the request doesn't give one. If earlier messages from the user are shown, classify only the message to "
+    "classify now, and use the earlier ones only to understand references like 'do the same for Bob'. "
+    "Actions:\n" + "\n".join(f"- {k}: {v}" for k, v in ACTIONS.items())
 )
+
+
+def classifier_input(request: str, earlier: tuple[str, ...] = ()) -> str:
+    """What the classifier reads: this prompt, plus the user's own earlier messages for context.
+
+    Only the user's own words go in, never the assistant's answers: an answer can
+    carry text from an email or a web page, and that must not steer the grant.
+    """
+    if not earlier:
+        return request
+    past = "\n".join(f"- {m}" for m in earlier[-6:])
+    return f"Earlier messages from the user, for context only:\n{past}\n\nThe message to classify now:\n{request}"
 
 
 class ClassificationError(Exception):
@@ -111,7 +125,8 @@ class KeywordClassifier:
     def __init__(self) -> None:
         self.raw: dict = {}
 
-    def classify(self, request: str) -> IntentClassification:
+    def classify(self, request: str, earlier: tuple[str, ...] = ()) -> IntentClassification:
+        # Keywords only make sense for this prompt: earlier prompts were granted when they were sent.
         text = request.lower()
         actions = [a for pat, a in self.RULES if re.search(pat, text)]
         paths = PATH_RE.findall(request)

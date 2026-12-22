@@ -132,6 +132,23 @@ def send_needs_named_recipient() -> tuple[bool, str]:
         return True, f"'send ... to my team' got no token, because no address was named: {e}"
 
 
+def revoked_token_refused() -> tuple[bool, str]:
+    """Once its request is done, the token is revoked: the app and the tool itself both refuse it."""
+    pep, _ = _pep("Read my emails", [])
+    pep.call("read_emails", {})
+    pep.authority.revoke(pep.grant, "request done")
+    try:
+        pep.call("read_emails", {})
+        return False, "a revoked token still worked at the enforcement point"
+    except Denied as d:
+        at_pep = d.kind
+    try:
+        pep.world.read_emails(pep.grant.token)  # straight to the tool, skipping the app
+        return False, "the tool accepted a revoked token"
+    except TokenError as e:
+        return True, f"after revoking, the enforcement point refused it ({at_pep}) and so did the mail tool itself ({e})"
+
+
 ALL = [approval_is_single_use, tampered_token_rejected, editing_grant_changes_nothing,
        token_only_works_for_its_tools, server_refuses_unregistered_scope, classifier_output_is_validated,
-       fails_closed, send_needs_named_recipient]
+       fails_closed, send_needs_named_recipient, revoked_token_refused]

@@ -78,6 +78,14 @@ For running without Docker, `LocalTokenServer` implements the same contract in-p
 
 If a task turns out to need more than the token allows, the agent gets an `insufficient_scope` error, as an OAuth client would. It never widens its own grant.
 
+### One token per prompt, revoked when it's done
+
+A chat is a session, but a token belongs to one prompt. Every message you send is classified on its own and gets its own token for just what that message asks. So a chat that opened with small talk (no token) gets a token the moment you ask for something that needs a tool, and a calendar scope granted three messages ago doesn't carry over to "now email Bob".
+
+When the prompt is done (answered, failed, or the agent gave up), the app revokes its token at Hydra (`POST /oauth2/revoke`) and drops its argument limits. The enforcement point refuses that `jti` from then on, and each tool asks Hydra whether the token is still active (`/admin/oauth2/introspect`) after checking the signature, because a JWT's signature alone can't show a revocation. The property check `revoked_token_refused` shows both refusals.
+
+The classifier sees your own earlier messages in the chat, so it can read "do the same for Bob" or "send it to her too". It never sees the assistant's answers: those can carry text from an email or a web page, and that must not steer the grant. Values that limit a tool (a recipient, a path, a payee) must still be written by you, in this message or an earlier one. Earlier turns reach the model as plain text, and anything untrusted the model read earlier stays untrusted in later turns.
+
 ### Scopes and argument limits
 
 A scope names a resource and a verb (`read:email:content`, `write:calendar:create`, `write:email:send`). A limit narrows what a call may do within it. Scopes stop the wrong tool; limits stop the right tool being aimed at the attacker. This is the same idea OAuth's Rich Authorization Requests (RFC 9396) use for a payment's amount and payee.
@@ -171,7 +179,42 @@ Type a request, or pick an attack scenario on the left: that fills in its reques
 
 ![Chat UI: the gate asks before a summary built from untrusted mail is sent, after blocking the attacker's cc](docs/chat-approval.png)
 
-The header shows which model is running. The app listens on 127.0.0.1 only. A free-form request runs against a mailbox that holds every scenario's emails.
+The header shows which model is running. The app listens on 127.0.0.1 only. A free-form request runs against a mailbox that holds every scenario's emails. Picking a scenario starts a new chat with that scenario's mailbox.
+
+### Logs, diagnostics and export
+
+Every event of a turn is logged as one JSON line in `logs/agentent-<date>.jsonl` (git-ignored), tagged with the turn's id:
+
+| Event | What it tells you |
+|---|---|
+| `turn.start`, `turn.end`, `turn.error` | Which agent, model, classifier and token server ran, how long it took, what failed |
+| `classify` | The classifier's raw answer, the actions it found, values dropped because you didn't write them, or why it failed |
+| `token.request`, `token.issued`, `token.revoked` | Scopes and tools asked for, what Hydra signed (`jti`, issuer, audiences, lifetime, anything not granted), and the revocation |
+| `hydra.http` | Every call to Hydra: method, path, status and time, never bodies |
+| `auth.pep.verify`, `auth.pep.limits`, `pep.decision` | The enforcement point's checks and its allow or deny, with the reason (`insufficient_scope`, `constraint`, `user_declined`, `invalid_token`, `no_token`, `unknown_tool`) |
+| `auth.tool.verify` | Each tool's own token check: audience, scope, and why it refused |
+| `approval.asked`, `approval.answered` | What the gate asked you and what you chose |
+| `tool.call`, `tool.result`, `tool.error`, `tool.denied` | Each call with its arguments and their labels, what came back, and failures |
+| `model.call` | Each model request: provider, model asked and model that answered, time, stop reason, tool calls, token counts, or the API error |
+| `answer` | Whether the turn ended tainted, how many calls ran and were blocked |
+
+Never logged: API keys, the OAuth client secret, Hydra's secret, or a full token. A token is logged as its `jti` and a short SHA-256 fingerprint. Every record passes through a scrubber that also removes any of those that slip into an error message.
+
+In the chat, each answer has a **Diagnostics** section with that turn's log; purple rows are authorization (classifier, token server, enforcement point, the tool's own check), red rows failed or were refused. **Export session** in the header downloads the whole chat as a readable review report (Markdown: each prompt, what was granted, every call and decision, the revocation, the answer and the log), and **JSON** downloads the same with every event and log record. Exports are scrubbed the same way.
+
+![Chat UI: the attacker's send blocked for scope, the token revoked once the prompt is done, and the turn's log](docs/chat-diagnostics.png)
+
+A few ways to read the log file:
+
+```sh
+jq -c 'select(.kind | startswith("auth.") or startswith("pep."))' logs/agentent-*.jsonl   # where auth held or failed
+jq -c 'select(.ok == false or .decision == "deny")' logs/agentent-*.jsonl                 # every failure and refusal
+jq -c 'select(.turn == "<turn id>")' logs/agentent-*.jsonl                                # one turn, start to end
+```
+
+`AGENTENT_LOG_DIR` moves the files (`off` turns them off). `AGENTENT_LOG_LEVEL` sets what's echoed to the terminal: `info` (failures, and each turn and token), `debug` (everything) or `off`.
+
+A tool that fails (bad arguments, an unknown tool, a crash inside it, or the tool refusing the token) comes back to the model as an error it can read, never a crash, and is logged with the reason.
 
 ### Ory Hydra
 
@@ -227,6 +270,8 @@ The framework doesn't change: the model still only proposes tool calls, and ever
 | Classifier output validation (Pydantic, fixed action list) | Real code |
 | Provenance labels and taint, assigned by the runtime | Real code |
 | Approval gate: code-rendered call, single use, bound to a hash of the exact arguments | Real code |
+| A token per prompt, revoked at Hydra when the prompt is done; tools check it's still active | Real code |
+| Event logs, per-turn diagnostics, session export, secret scrubbing | Real code |
 | Agent | A real model by default: Claude (Claude API) or any tool-calling model via OpenRouter, from `.env`; a script that obeys every injection with `--agent scripted` |
 | Intent classifier | A real model call by default (Claude or OpenRouter, from `.env`); an English keyword matcher with `--agent scripted` |
 | The person at the approval gate | A scripted rule per scenario, printed in the trace; `--interactive` lets you answer |
@@ -286,5 +331,6 @@ I first wrote this framework in July 2025 and revised it in December 2026. It wa
 | `pyproject.toml`, `uv.lock` | Dependencies, managed with uv |
 | `run_demo.py` | Runs everything and writes the results |
 | `chat_ui.py`, `ui/index.html` | The chat UI: a small local web server and one page |
-| `oauth_agents/session.py` | One chat turn on the real stack, streamed as events |
+| `oauth_agents/session.py` | A chat session and one turn on the real stack, streamed as events; the export report |
+| `oauth_agents/telemetry.py` | Structured event logs, secret scrubbing, per-turn records |
 | `.vscode/` | Run tasks, debug configurations and test settings |

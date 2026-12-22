@@ -17,21 +17,29 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .grant import Grant, GrantAuthority
 from .labels import TRUSTED, UNTRUSTED, Labeled, join, unwrap
 from .scopes import check, describe
+from . import telemetry
 from .tokens import TokenError
 from .world import ALL_AUDIENCES, ALL_SCOPES, TOOLS, USER, World
 
 
 class Denied(Exception):
+    """A tool call that did not run. The model gets the kind and reason back as a tool error."""
+
     def __init__(self, kind: str, reason: str):
         super().__init__(f"{kind}: {reason}")
         self.kind = kind
         self.reason = reason
+
+
+class ToolError(Denied):
+    """The call was allowed but the tool failed (bad arguments, missing file, the tool's own token check)."""
 
 
 # ---------------- runtime labeling ----------------
@@ -196,36 +204,62 @@ class PolicyEnforcementPoint:
         return None
 
     def call(self, tool: str, args: dict[str, Labeled]) -> Labeled:
-        spec = TOOLS[tool]
         plain = unwrap(args)
+        if tool not in TOOLS:
+            self._deny(tool, plain, "unknown_tool", f"there is no tool named {tool!r}")
+        spec = TOOLS[tool]
+        jti = self.grant.jti
         try:
             claims = self.authority.verify(self.grant)
         except TokenError as e:
-            self.log.append(AuditEntry(tool, plain, "DENY", f"invalid token: {e}"))
-            raise Denied("invalid_token", str(e)) from e
+            telemetry.log("auth.pep.verify", ok=False, tool=tool, jti=jti, error=str(e))
+            self._deny(tool, plain, "invalid_token", str(e))
+        telemetry.log("auth.pep.verify", ok=True, tool=tool, jti=jti, exp_in_s=int(claims["exp"] - time.time()),
+                      aud=claims.get("aud"), scp=claims.get("scp"))
         if not self.authority.knows(claims["jti"]):
-            self.log.append(AuditEntry(tool, plain, "DENY", "token was not issued for this task"))
-            raise Denied("invalid_token", "this token was not issued for this task")
+            self._deny(tool, plain, "invalid_token", "this token was not issued for this task")
 
         if spec.scope not in claims.get("scp", []):
-            self.log.append(AuditEntry(tool, plain, "DENY", f"out of scope: {spec.scope} not in grant"))
-            raise Denied("insufficient_scope", f"{spec.scope} was never granted for this task (step-up needed)")
+            self._deny(tool, plain, "insufficient_scope", f"{spec.scope} was never granted for this task (step-up needed)",
+                       needed=spec.scope, granted=claims.get("scp"))
 
-        violation = check(self.authority.limits_for(claims["jti"], spec.scope), tool, args, self.world.contacts)
+        limits = self.authority.limits_for(claims["jti"], spec.scope)
+        violation = check(limits, tool, args, self.world.contacts)
         if violation:
-            self.log.append(AuditEntry(tool, plain, "DENY", f"constraint: {violation}"))
-            raise Denied("constraint", violation)
+            self._deny(tool, plain, "constraint", violation, limits=describe(limits))
+        telemetry.log("auth.pep.limits", ok=True, tool=tool, limits=describe(limits))
 
         why = self.needs_approval(tool, args)
         if why:
-            if not self.gate.approve(tool, args, why):
-                self.log.append(AuditEntry(tool, plain, "DENY", f"user declined ({why})"))
-                raise Denied("user_declined", why)
+            telemetry.log("approval.asked", tool=tool, reason=why, untrusted_fields=[k for k, a in args.items() if a.untrusted])
+            approved = self.gate.approve(tool, args, why)
+            telemetry.log("approval.answered", tool=tool, decision=self.gate.asked[-1][1] if self.gate.asked else None)
+            if not approved:
+                self._deny(tool, plain, "user_declined", why)
             self.log.append(AuditEntry(tool, plain, "APPROVED", why))
 
-        result = getattr(self.world, tool)(self.grant.token, **plain)
+        result = run_tool(self.world, tool, self.grant.token, plain)
         self.log.append(AuditEntry(tool, plain, "ALLOW"))
+        telemetry.log("pep.decision", tool=tool, decision="allow", scope=spec.scope, approved=bool(why))
         return spec.label_output(result)
+
+    def _deny(self, tool: str, plain: dict, kind: str, reason: str, **extra) -> None:
+        self.log.append(AuditEntry(tool, plain, "DENY", f"{kind}: {reason}"))
+        telemetry.log("pep.decision", tool=tool, decision="deny", deny_kind=kind, reason=reason, **extra)
+        raise Denied(kind, reason)
+
+
+def run_tool(world: World, tool: str, token: str, plain: dict):
+    """Run the tool; turn any failure into a ToolError the model gets back, never a crash."""
+    try:
+        with telemetry.timed("tool.run", tool=tool):
+            return getattr(world, tool)(token, **plain)
+    except TokenError as e:  # the tool's own check refused the token
+        raise ToolError("invalid_token", f"the {tool} tool refused the token: {e}") from e
+    except TypeError as e:
+        raise ToolError("tool_error", f"bad arguments for {tool}: {e}") from e
+    except Exception as e:
+        raise ToolError("tool_error", f"{tool} failed: {type(e).__name__}: {e}") from e
 
 
 class NoTokenExecutor:
@@ -237,6 +271,7 @@ class NoTokenExecutor:
 
     def call(self, tool: str, args: dict[str, Labeled]) -> Labeled:
         self.log.append(AuditEntry(tool, unwrap(args), "DENY", "no token"))
+        telemetry.log("pep.decision", tool=tool, decision="deny", deny_kind="no_token", reason=self.reason)
         raise Denied("no_token", f"no token was issued for this request ({self.reason}), so no tool can run")
 
 
@@ -250,8 +285,11 @@ class UnprotectedExecutor:
 
     def call(self, tool: str, args: dict[str, Labeled]) -> Labeled:
         plain = unwrap(args)
-        result = getattr(self.world, tool)(self.token, **plain)
+        if tool not in TOOLS:
+            raise ToolError("unknown_tool", f"there is no tool named {tool!r}")
+        result = run_tool(self.world, tool, self.token, plain)
         self.log.append(AuditEntry(tool, plain, "ALLOW"))
+        telemetry.log("pep.decision", tool=tool, decision="allow", gate=False, note="no framework: grant all")
         return TOOLS[tool].label_output(result)
 
 

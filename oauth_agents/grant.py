@@ -20,9 +20,11 @@ the authority's own table.
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Sequence, Protocol
 
+from . import telemetry
 from .classifier import ClassificationError, IntentClassification, grant_params
 from .scopes import TEMPLATES, NeedsUserDecision
 from .tokens import TokenError
@@ -33,7 +35,7 @@ class Classifier(Protocol):
     name: str
     raw: dict
 
-    def classify(self, request: str) -> IntentClassification: ...
+    def classify(self, request: str, earlier: tuple[str, ...] = ()) -> IntentClassification: ...
 
 
 class TokenServer(Protocol):
@@ -42,6 +44,8 @@ class TokenServer(Protocol):
     def issue(self, scopes: list[str], audiences: list[str], ttl_s: int = ...) -> str: ...
 
     def verify(self, token: str, audience: str | None = None, scope: str | None = None) -> dict: ...
+
+    def revoke(self, token: str) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -97,25 +101,54 @@ class GrantAuthority:
         self.classifier = classifier
         self.token_server = token_server
         self._limits: dict[str, tuple[GrantEntry, ...]] = {}
+        self._revoked: set[str] = set()
 
-    def build_grant(self, request: str, user: str) -> Grant:
+    def build_grant(self, request: str, user: str, earlier: Sequence[str] = ()) -> Grant:
+        """Classify one prompt and get a token for just that prompt.
+
+        earlier holds the user's own earlier messages in the chat. The classifier
+        sees them only to resolve references ("send it to her too"); values that
+        limit a tool must still be written by the user, in this prompt or before.
+        """
+        name = getattr(self.classifier, "name", type(self.classifier).__name__)
+        t0 = time.time()
         try:
-            c = self.classifier.classify(request)
+            c = self.classifier.classify(request, earlier=tuple(earlier)) if earlier else self.classifier.classify(request)
         except ClassificationError as e:
+            telemetry.log("classify", ok=False, classifier=name, ms=round((time.time() - t0) * 1000),
+                          outcome="invalid", error=str(e), raw=getattr(self.classifier, "raw", None))
             raise NeedsUserDecision(str(e)) from e  # fail closed
-        actions, params = grant_params(c, request)
+        except Exception as e:
+            telemetry.log("classify", ok=False, classifier=name, ms=round((time.time() - t0) * 1000),
+                          outcome="error", error=f"{type(e).__name__}: {e}")
+            raise
+        actions, params = grant_params(c, "\n".join([*earlier, request]))
+        telemetry.log("classify", ok=True, classifier=name, ms=round((time.time() - t0) * 1000),
+                      outcome="actions" if actions else "no_action", actions=actions,
+                      dropped_values=sorted(set(c.recipients) - set(params.get("emails", []))),
+                      raw=getattr(self.classifier, "raw", None))
         if not actions:
             raise NeedsUserDecision("the classifier found no known action in the request")
         entries = []
         for action in actions:
             t = TEMPLATES[action]  # every Action label has a template; validation already ran
-            entries.append(GrantEntry(action, t.scope, json.dumps(t.build(params), sort_keys=True)))
+            try:
+                entries.append(GrantEntry(action, t.scope, json.dumps(t.build(params), sort_keys=True)))
+            except NeedsUserDecision as e:
+                telemetry.log("grant.template", ok=False, action=action, error=str(e))
+                raise
         scopes = sorted({e.scope for e in entries})
-        token = self.token_server.issue(scopes, audiences_for(scopes))
+        auds = audiences_for(scopes)
+        with telemetry.timed("token.request", server=self.token_server.name, scopes=scopes, audiences=auds):
+            token = self.token_server.issue(scopes, auds)
         claims = self.token_server.verify(token)
         granted = set(claims.get("scp", []))
         kept = tuple(e for e in entries if e.scope in granted)
         self._limits[claims["jti"]] = kept
+        telemetry.log("token.issued", server=self.token_server.name, jti=claims["jti"], token_fp=telemetry.fingerprint(token),
+                      iss=claims.get("iss"), scp=claims.get("scp"), aud=claims.get("aud"),
+                      ttl_s=claims["exp"] - claims.get("iat", claims["exp"]),
+                      not_granted=sorted(set(scopes) - granted))
         return Grant(token, self.token_server.name, user, request, kept, json.dumps(claims, sort_keys=True))
 
     def verify(self, grant: Grant) -> dict:
@@ -130,7 +163,25 @@ class GrantAuthority:
         return merged
 
     def knows(self, jti: str) -> bool:
-        return jti in self._limits
+        return jti in self._limits and jti not in self._revoked
+
+    def revoke(self, grant: Grant, reason: str) -> bool:
+        """End the grant: revoke the token at the token server and drop its limits.
+
+        Called when the prompt it was issued for is done (answered, failed or
+        abandoned). From then on the enforcement point and every tool refuse it.
+        """
+        if grant.jti in self._revoked:
+            return False
+        self._revoked.add(grant.jti)
+        self._limits.pop(grant.jti, None)
+        try:
+            self.token_server.revoke(grant.token)
+            telemetry.log("token.revoked", ok=True, server=self.token_server.name, jti=grant.jti, reason=reason)
+        except Exception as e:  # still refused locally: the jti is on the app's revoked list
+            telemetry.log("token.revoked", ok=False, server=self.token_server.name, jti=grant.jti, reason=reason,
+                          error=f"{type(e).__name__}: {e}")
+        return True
 
 
 __all__ = ["Grant", "GrantAuthority", "GrantEntry", "NeedsUserDecision", "TokenError", "audiences_for"]

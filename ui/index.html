@@ -152,6 +152,18 @@
   .mail { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 10px 0; }
   .mail .subj { font-weight: 650; }
   .mail .body { white-space: pre-wrap; font-size: 13px; margin-top: 6px; color: var(--ink); }
+  .diag { margin: 10px 0 4px; font-size: 12.5px; }
+  .diag summary { cursor: pointer; color: var(--sub); font-weight: 600; }
+  .diag table { border-collapse: collapse; width: 100%; margin-top: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+  .diag td { border-top: 1px solid var(--line); padding: 3px 6px; vertical-align: top; }
+  .diag td.k { white-space: nowrap; font-weight: 600; }
+  .diag tr.bad td.k { color: var(--red); }
+  .diag tr.auth td.k { color: var(--purple); }
+  .diag .note { color: var(--sub); margin: 6px 0; }
+  .revoked { font-size: 12.5px; color: var(--sub); }
+  .revoked b { color: var(--ink); }
+  header .exp { margin-left: 6px; font-size: 12.5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); text-decoration: none; cursor: pointer; }
+  header .exp[aria-disabled="true"] { opacity: .45; pointer-events: none; }
   .x { float: right; border: 0; background: transparent; font-size: 20px; color: var(--sub); }
 </style>
 </head>
@@ -176,6 +188,9 @@
     <span class="pill" id="agentpill"></span>
     <span class="pill p" id="serverpill"></span>
     <span class="pill ok" id="protpill"><span class="dot"></span>Framework on</span>
+    <span style="flex:1"></span>
+    <a class="exp" id="exportmd" aria-disabled="true" title="Download this chat as a readable review report">Export session</a>
+    <a class="exp" id="exportjson" aria-disabled="true" title="Download this chat, every event and log record, as JSON">JSON</a>
   </header>
   <div id="chat"><div class="wrap" id="log">
     <div class="empty" id="empty">
@@ -204,7 +219,7 @@ const $ = (s) => document.querySelector(s);
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
 function fmt(v) { return typeof v === "string" ? JSON.stringify(v) : JSON.stringify(v); }
 
-let CFG = null, scenario = null, busy = false;
+let CFG = null, scenario = null, busy = false, sessionId = null;
 const COLORS = { classify: "var(--purple)", token: "var(--purple)", call: "var(--blue)", ok: "var(--green)", bad: "var(--red)", gate: "var(--amber-line)", none: "var(--muted)" };
 
 async function init() {
@@ -234,8 +249,19 @@ async function init() {
   $("#send").onclick = send;
   $("#prompt").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
   $("#prompt").addEventListener("input", autosize);
-  $("#newchat").onclick = () => { if (busy) return; $("#log").replaceChildren($("#empty") || makeEmpty()); $("#empty").style.display = ""; pickScenario(null); };
+  $("#newchat").onclick = () => { if (busy) return; resetChat(); pickScenario(null); };
   $("#drawer").onclick = (e) => { if (e.target.id === "drawer") $("#drawer").style.display = "none"; };
+}
+function resetChat() {
+  $("#log").replaceChildren($("#empty") || makeEmpty()); $("#empty").style.display = "";
+  sessionId = null; setExport();
+}
+function setExport() {
+  for (const [id, fmt] of [["#exportmd", "md"], ["#exportjson", "json"]]) {
+    const a = $(id);
+    if (sessionId) { a.href = `/api/session/${sessionId}/export?format=${fmt}`; a.setAttribute("download", `agentent-session-${sessionId}.${fmt}`); a.setAttribute("aria-disabled", "false"); }
+    else { a.removeAttribute("href"); a.setAttribute("aria-disabled", "true"); }
+  }
 }
 function makeEmpty() { const d = el("div", "empty"); d.id = "empty"; d.append(el("h2", "", "Ask your assistant something")); return d; }
 function autosize() { const t = $("#prompt"); t.style.height = "auto"; t.style.height = Math.min(200, t.scrollHeight) + "px"; }
@@ -247,6 +273,8 @@ function updateAgentPill() {
 }
 
 function pickScenario(sc) {
+  // A scenario has its own mailbox, so switching starts a new chat.
+  if (sessionId && !busy && (sc?.key || null) !== (scenario?.key || null)) resetChat();
   scenario = sc;
   document.querySelectorAll(".sc").forEach((b) => b.classList.toggle("on", !!sc && b.dataset.key === sc.key));
   const chip = $("#mailchip"); chip.innerHTML = "";
@@ -285,8 +313,9 @@ async function send() {
   const view = botMessage();
   scrollDown();
   const r = await fetch("/api/turn", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ prompt, scenario: scenario?.key || null, agent: $("#agent").value, protected: $("#prot").checked }) });
+    body: JSON.stringify({ prompt, session: sessionId, scenario: scenario?.key || null, agent: $("#agent").value, protected: $("#prot").checked }) });
   const j = await r.json();
+  if (j.session) { sessionId = j.session; setExport(); }
   if (!r.ok) { view.error(j.error || "Request failed"); view.done(); busy = false; $("#send").disabled = false; return; }
   const es = new EventSource(`/api/turn/${j.id}/events`);
   es.onmessage = (m) => {
@@ -306,7 +335,7 @@ function botMessage() {
   body.append(who, steps, working);
   msg.append(av, body);
   $("#log").appendChild(msg);
-  let call = null, chatOnly = false;
+  let call = null, chatOnly = false, turnId = null;
 
   function step(color) { const s = el("div", "step"); s.style.setProperty("--c", color); steps.appendChild(s); return s; }
   function cardHead(card, tagText, color, title, sub) {
@@ -327,8 +356,14 @@ function botMessage() {
 
   return {
     error(text) { const s = step(COLORS.bad); s.appendChild(el("div", "error", text)); },
-    done() { working.remove(); },
+    done() { working.remove(); if (turnId) body.appendChild(diagnostics(turnId)); },
     handle(ev, tid) {
+      turnId = tid;
+      if (ev.type === "token_revoked") {
+        const s = step(COLORS.none), d = el("div", "revoked");
+        d.append(el("b", "", "Token revoked "), `at ${ev.server}: ${ev.reason}. Its jti ${ev.jti.slice(0, 8)}… is refused from now on; your next message gets its own token.`);
+        s.appendChild(d); return;
+      }
       if (ev.type === "status") { wtext.textContent = ev.text; return; }
       if (ev.type === "classify") {
         const s = step(COLORS.classify), c = el("div", "card"); s.appendChild(c);
@@ -475,6 +510,26 @@ function botMessage() {
       if (ev.type === "error") { const s = step(COLORS.bad); s.appendChild(el("div", "error", ev.message)); return; }
     },
   };
+}
+const AUTH = /^(classify|token\.|auth\.|pep\.|approval\.|hydra\.)/;
+function diagnostics(tid) {
+  const d = el("details", "diag"); d.append(el("summary", "", "Diagnostics: this turn's log"));
+  let loaded = false;
+  d.ontoggle = async () => {
+    if (!d.open || loaded) return; loaded = true;
+    const recs = await (await fetch(`/api/turn/${tid}/log`)).json();
+    d.appendChild(el("div", "note", "Every event this turn logged, secrets and full tokens removed. Purple rows are authorization: classifier, token server, enforcement point, each tool's own check. Also written to logs/agentent-<date>.jsonl."));
+    const t = el("table"), t0 = recs.length ? recs[0].ts : 0;
+    for (const r of recs) {
+      const tr = el("tr", (r.ok === false || /error|denied/.test(r.kind) || r.decision === "deny") ? "bad" : (AUTH.test(r.kind) ? "auth" : ""));
+      const rest = Object.entries(r).filter(([k]) => !["ts", "turn", "kind", "trace"].includes(k))
+        .map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}`).join("  ");
+      tr.append(el("td", "", `+${((r.ts - t0) * 1000).toFixed(0)}ms`), el("td", "k", r.kind), el("td", "", rest));
+      t.appendChild(tr);
+    }
+    d.appendChild(t);
+  };
+  return d;
 }
 init();
 </script>

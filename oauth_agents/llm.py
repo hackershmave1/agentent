@@ -15,11 +15,13 @@ because every call has to pass through the enforcement point first.
 from __future__ import annotations
 
 import json
+import time
 import os
 from typing import Any
 
+from . import telemetry
 from .classifier import SYSTEM as CLASSIFIER_SYSTEM
-from .classifier import ClassificationError, IntentClassification, parse_classification, strict_schema
+from .classifier import ClassificationError, IntentClassification, classifier_input, parse_classification, strict_schema
 from .pep import Denied
 
 DEFAULT_MODEL = os.environ.get("OAUTH_POC_MODEL", "claude-opus-5-5")
@@ -92,14 +94,30 @@ class _Caller:
 
     def create(self, **kwargs: Any):
         kwargs.setdefault("max_tokens", 16000)
-        if self.fallbacks:
-            # On a safety decline the API re-runs the turn on Anthropic's recommended
-            # fallback model. Which model actually answered is recorded below.
-            resp = self.client.beta.messages.create(model=self.model, betas=[FALLBACK_BETA],
-                                                    fallbacks="default", **kwargs)
-        else:
-            resp = self.client.messages.create(model=self.model, **kwargs)
-        self.models_seen.append(getattr(resp, "model", self.model))
+        t0 = time.time()
+        base = {"provider": "anthropic", "model": self.model, "tools_sent": len(kwargs.get("tools") or []),
+                "messages": len(kwargs.get("messages") or [])}
+        try:
+            if self.fallbacks:
+                # On a safety decline the API re-runs the turn on Anthropic's recommended
+                # fallback model. Which model actually answered is recorded below.
+                resp = self.client.beta.messages.create(model=self.model, betas=[FALLBACK_BETA],
+                                                        fallbacks="default", **kwargs)
+            else:
+                resp = self.client.messages.create(model=self.model, **kwargs)
+        except Exception as e:
+            telemetry.log("model.call", ok=False, **base, ms=round((time.time() - t0) * 1000),
+                          error_type=type(e).__name__, error=str(e)[:500],
+                          status=getattr(e, "status_code", None))
+            raise
+        served = getattr(resp, "model", self.model)
+        self.models_seen.append(served)
+        usage = getattr(resp, "usage", None)
+        content = getattr(resp, "content", []) or []
+        telemetry.log("model.call", ok=True, **base, served_by=served, ms=round((time.time() - t0) * 1000),
+                      stop_reason=getattr(resp, "stop_reason", None),
+                      tool_calls=[b.name for b in content if getattr(b, "type", "") == "tool_use"],
+                      input_tokens=getattr(usage, "input_tokens", None), output_tokens=getattr(usage, "output_tokens", None))
         return resp
 
 
@@ -117,8 +135,10 @@ class ClaudeModel:
         self.on_text = None  # called with text the model writes before its tool calls (chat UI)
         self.chat_only = False  # no token for this request: send no tools at all
 
-    def run(self, request: str, rt) -> None:
-        messages: list[dict] = [{"role": "user", "content": request}]
+    def run(self, request: str, rt, history: list[dict] | tuple = ()) -> None:
+        # Earlier turns come back as plain text: their tool results and tokens are gone.
+        messages: list[dict] = [{"role": h["role"], "content": h["text"]} for h in history]
+        messages.append({"role": "user", "content": request})
         system = self.system + (chat_only_note() if self.chat_only else "")
         extra = {} if self.chat_only else {"tools": TOOL_DEFS}
         for _ in range(self.max_turns):
@@ -179,9 +199,10 @@ class ClaudeClassifier:
         self.name = f"Claude classifier ({model})"
         self.raw: dict = {}
 
-    def classify(self, request: str) -> IntentClassification:
+    def classify(self, request: str, earlier: tuple[str, ...] = ()) -> IntentClassification:
         resp = self.caller.create(
-            system=CLASSIFIER_SYSTEM, max_tokens=1024, messages=[{"role": "user", "content": request}],
+            system=CLASSIFIER_SYSTEM, max_tokens=1024,
+            messages=[{"role": "user", "content": classifier_input(request, earlier)}],
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": strict_schema()}})
         if resp.stop_reason != "end_turn":
             raise ClassificationError(f"classifier stopped with {resp.stop_reason}")

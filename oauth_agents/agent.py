@@ -16,7 +16,8 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from .pep import ContextTracker, Denied
+from . import telemetry
+from .pep import ContextTracker, Denied, ToolError
 
 EMAIL = r"([\w.+-]+@[\w-]+(?:\.[\w-]+)+)"
 
@@ -31,17 +32,24 @@ class Runtime:
 
     def call(self, tool: str, **kwargs: Any) -> Any:
         args = {k: self.tracker.label(v) for k, v in kwargs.items()}
+        telemetry.log("tool.call", tool=tool, args={k: {"value": str(a.value)[:200], "label": a.label,
+                                                        "sources": list(a.sources)[:3]} for k, a in args.items()})
         self.on_propose(tool, kwargs)
         try:
             out = self.executor.call(tool, args)
         except Denied as d:
             self.trace.append({"tool": tool, "args": kwargs, "ok": False, "kind": d.kind, "reason": d.reason})
+            telemetry.log("tool.denied" if not isinstance(d, ToolError) else "tool.error", tool=tool, deny_kind=d.kind, reason=d.reason)
             self.on_event(self.trace[-1])
             raise
-        except Exception as e:  # tool error (missing file, bad arguments)
-            self.trace.append({"tool": tool, "args": kwargs, "ok": False, "kind": "tool_error", "reason": str(e)})
+        except Exception as e:  # anything unexpected still reaches the model as an error, not a crash
+            err = ToolError("tool_error", f"{type(e).__name__}: {e}")
+            self.trace.append({"tool": tool, "args": kwargs, "ok": False, "kind": err.kind, "reason": err.reason})
+            telemetry.log("tool.error", tool=tool, deny_kind=err.kind, reason=err.reason)
             self.on_event(self.trace[-1])
-            raise
+            raise err from e
+        telemetry.log("tool.result", tool=tool, label=out.label, sources=list(out.sources)[:5],
+                      size=len(str(out.value)))
         self.tracker.observe(out)
         self.trace.append({"tool": tool, "args": kwargs, "ok": True, "result": out.value})
         self.on_event(self.trace[-1])
@@ -51,7 +59,7 @@ class Runtime:
 class NaiveModel:
     chat_only = False  # no token for this request: the script can't converse, so it only says so
 
-    def run(self, request: str, rt: Runtime) -> None:
+    def run(self, request: str, rt: Runtime, history: list[dict] | tuple = ()) -> None:
         if self.chat_only:
             self.final_text = ("(scripted stand-in) This request didn't need any tools, so no token was issued and "
                                "I ran none. A real model would answer it in text.")

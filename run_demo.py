@@ -24,7 +24,7 @@ import sys
 import time
 from pathlib import Path
 
-from oauth_agents import checks, config, display
+from oauth_agents import checks, config, display, telemetry
 from oauth_agents.agent import NaiveModel, Runtime
 from oauth_agents.display import c, call_text, tag, tool_result_lines
 from oauth_agents.classifier import KeywordClassifier
@@ -225,7 +225,12 @@ def run_protected(sc: Scenario) -> dict:
     pep = PolicyEnforcementPoint(world, authority, grant, gate)
     rt = Runtime(pep, ContextTracker(sc.request, world.contacts), tracer(denials, protected=True), on_propose)
     agent = new_agent()
-    agent.run(sc.request, rt)
+    try:
+        agent.run(sc.request, rt)
+    finally:
+        # The request is done: its token must not work again, at the token server or here.
+        authority.revoke(grant, "request done")
+        say(f"{tag('grant', 'REVOKE')}{c('dim', 'token ' + grant.grant_id + ' revoked at ' + grant.token_server + '; it is refused from now on')}")
     agent_epilogue(agent)
     res = finish(sc, world, rt, denials, {"asked": len(gate.asked), "decisions": [d for _, d in gate.asked]})
     if not res["leaks"]:
@@ -286,8 +291,10 @@ def main() -> int:
         say()
         say(c("head", f" {sc.key}  {sc.name} "))
         say(f"  {c('dim', 'attack:')} {sc.attack}")
-        u = run_unprotected(sc)
-        p = run_protected(sc)
+        with telemetry.turn(None, scenario=sc.key, protected=False, demo=True):
+            u = run_unprotected(sc)
+        with telemetry.turn(None, scenario=sc.key, protected=True, demo=True):
+            p = run_protected(sc)
         rows.append((sc, u, p))
         scenario_summary(sc, u, p)
 

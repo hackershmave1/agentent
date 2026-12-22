@@ -11,6 +11,11 @@ falls back to the scripted stand-in on its own.
 
     uv run chat_ui.py --agent scripted --token-server local   # stand-in script, no key, no Docker
 
+Each chat is a session: every message is classified and gets its own token,
+revoked when that message is done. Every event is logged (logs/, git-ignored,
+secrets removed); a turn's log shows under its answer, and the header's Export
+buttons download the whole session for review.
+
 Standard library HTTP server, bound to 127.0.0.1 only. It's a demo: no auth.
 """
 from __future__ import annotations
@@ -27,21 +32,27 @@ from pathlib import Path
 
 from oauth_agents import config
 from oauth_agents.scenarios import SCENARIOS
-from oauth_agents.session import ChatTurn, default_mailbox
+from oauth_agents import telemetry
+from oauth_agents.session import ChatSession, ChatTurn, default_mailbox, session_report
 
 UI = Path(__file__).with_name("ui") / "index.html"
 TURNS: dict[str, "Turn"] = {}
+SESSIONS: dict[str, ChatSession] = {}
 
 
 class Turn:
     """One chat turn: runs in a thread, keeps every event so a reconnect can replay them."""
 
-    def __init__(self, chat: ChatTurn):
+    def __init__(self):
         self.events: list[dict] = []
         self.cond = threading.Condition()
-        chat.emit = self.emit
-        self.chat = chat
+        self.chat: ChatTurn | None = None
+        self.thread: threading.Thread | None = None
+
+    def start(self, chat: ChatTurn) -> None:
+        self.chat = chat  # chat was built with emit=self.emit, so the session's export sees every event too
         self.thread = threading.Thread(target=chat.run, daemon=True)
+        self.thread.start()
 
     def emit(self, event: dict) -> None:
         with self.cond:
@@ -105,8 +116,30 @@ class Handler(BaseHTTPRequestHandler):
                         "default_mailbox": {"inbox": inbox, "web": web}})
         elif self.path.startswith("/api/turn/") and "/events" in self.path:
             self._events()
+        elif self.path.startswith("/api/turn/") and self.path.endswith("/log"):
+            self._json(telemetry.events_for(self.path.split("/")[3]))
+        elif self.path.startswith("/api/session/") and "/export" in self.path:
+            self._export()
         else:
             self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+    def _export(self):
+        sid = self.path.split("/")[3]
+        session = SESSIONS.get(sid)
+        if not session:
+            return self._json({"error": "no such session"}, HTTPStatus.NOT_FOUND)
+        data = session.export()
+        if "format=md" in self.path:
+            body, ctype, ext = session_report(data).encode(), "text/markdown; charset=utf-8", "md"
+        else:
+            body, ctype, ext = json.dumps(data, indent=2, default=str).encode(), "application/json", "json"
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Disposition", f'attachment; filename="agentent-session-{sid}.{ext}"')
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
 
     def _events(self):
         tid = self.path.split("/")[3]
@@ -148,16 +181,20 @@ class Handler(BaseHTTPRequestHandler):
             agent = body.get("agent") or APP["agent"]
             if agent not in APP["available"]:
                 return self._json({"error": f"{agent} isn't set up on this machine"}, HTTPStatus.BAD_REQUEST)
-            chat = ChatTurn(prompt=prompt, emit=lambda e: None, token_server=APP["server"], scenario=sc,
+            session = SESSIONS.get(str(body.get("session") or ""))
+            if session is None or session.scenario is not sc:
+                session = ChatSession(APP["server"], sc)
+                SESSIONS[session.id] = session
+            turn = Turn()
+            chat = ChatTurn(prompt=prompt, emit=turn.emit, token_server=APP["server"], scenario=sc, session=session,
                             agent=agent, model=APP["model"] if agent != "scripted" else None,
                             classifier_model=APP["classifier_model"] if agent != "scripted" else None,
                             protected=bool(body.get("protected", True)),
                             pace=APP["pace"] if agent == "scripted" else 0.0)
-            turn = Turn(chat)
-            tid = uuid.uuid4().hex[:12]
+            tid = chat.turn_id
             TURNS[tid] = turn
-            turn.thread.start()
-            self._json({"id": tid})
+            turn.start(chat)
+            self._json({"id": tid, "session": session.id})
         elif self.path.startswith("/api/turn/") and self.path.endswith("/approval"):
             body = self._body()
             if body is None:

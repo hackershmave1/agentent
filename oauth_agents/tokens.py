@@ -58,6 +58,7 @@ class LocalTokenServer:
         self.issuer = "urn:agentent:local-token-server"
         self.allowed_scopes = set(allowed_scopes)
         self.allowed_audiences = set(allowed_audiences)
+        self._revoked: set[str] = set()
 
     def issue(self, scopes: list[str], audiences: list[str], ttl_s: int = GRANT_TTL_S) -> str:
         bad = [s for s in scopes if s not in self.allowed_scopes]
@@ -78,8 +79,13 @@ class LocalTokenServer:
                                                             "require": ["exp", "iss", "jti"]})
         except jwt.PyJWTError as e:
             raise TokenError(f"token rejected: {e}") from e
+        if claims["jti"] in self._revoked:
+            raise TokenError("token rejected: it was revoked")
         _check_scope(claims, scope)
         return claims
+
+    def revoke(self, token: str) -> None:
+        self._revoked.add(jwt.decode(token, options={"verify_signature": False})["jti"])
 
 
 class HydraTokenServer:
@@ -98,10 +104,15 @@ class HydraTokenServer:
         self._keys: dict[str, object] = {}
 
     def _json(self, method: str, url: str, body: bytes | None = None, headers: dict | None = None):
+        from . import telemetry
         req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+        path = urllib.parse.urlsplit(url).path
+        t0 = time.time()
         try:
             with self._opener.open(req, timeout=15) as r:
                 data = r.read()
+                telemetry.log("hydra.http", ok=True, method=method, path=path, status=r.status,
+                              ms=round((time.time() - t0) * 1000))
                 return json.loads(data) if data else {}
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")
@@ -110,8 +121,11 @@ class HydraTokenServer:
                 detail = f"{d.get('error')}: {d.get('error_description')}"
             except ValueError:
                 pass
+            telemetry.log("hydra.http", ok=False, method=method, path=path, status=e.code, error=detail,
+                          ms=round((time.time() - t0) * 1000))
             raise TokenError(detail) from e
         except urllib.error.URLError as e:
+            telemetry.log("hydra.http", ok=False, method=method, path=path, error=str(e.reason))
             raise TokenError(f"can't reach Hydra at {url} ({e.reason}); start it with `docker compose up -d hydra`") from e
 
     def ensure_client(self) -> None:
@@ -133,10 +147,22 @@ class HydraTokenServer:
 
     def issue(self, scopes: list[str], audiences: list[str], ttl_s: int = GRANT_TTL_S) -> str:
         form = [("grant_type", "client_credentials"), ("scope", " ".join(scopes))] + [("audience", a) for a in audiences]
-        basic = base64.b64encode(f"{CLIENT_ID}:{self.secret}".encode()).decode()
         resp = self._json("POST", self.public_url + "/oauth2/token", urllib.parse.urlencode(form).encode(),
-                          {"Content-Type": "application/x-www-form-urlencoded", "Authorization": f"Basic {basic}"})
+                          {"Content-Type": "application/x-www-form-urlencoded", "Authorization": self._basic()})
         return resp["access_token"]
+
+    def _basic(self) -> str:
+        return "Basic " + base64.b64encode(f"{CLIENT_ID}:{self.secret}".encode()).decode()
+
+    def revoke(self, token: str) -> None:
+        """RFC 7009 revocation at Hydra's public endpoint. Introspection reports it inactive from then on."""
+        self._json("POST", self.public_url + "/oauth2/revoke", urllib.parse.urlencode({"token": token}).encode(),
+                   {"Content-Type": "application/x-www-form-urlencoded", "Authorization": self._basic()})
+
+    def introspect(self, token: str) -> dict:
+        return self._json("POST", self.admin_url + "/admin/oauth2/introspect",
+                          urllib.parse.urlencode({"token": token}).encode(),
+                          {"Content-Type": "application/x-www-form-urlencoded"})
 
     def _key_for(self, token: str):
         kid = jwt.get_unverified_header(token).get("kid")
@@ -154,5 +180,8 @@ class HydraTokenServer:
                                                             "require": ["exp", "iss", "jti"]})
         except jwt.PyJWTError as e:
             raise TokenError(f"token rejected: {e}") from e
+        # The signature alone can't show a revoked token, so ask Hydra whether it is still active.
+        if not self.introspect(token).get("active"):
+            raise TokenError("token rejected: Hydra says it is no longer active (revoked or expired)")
         _check_scope(claims, scope)
         return claims

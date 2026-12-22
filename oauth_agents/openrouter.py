@@ -15,13 +15,15 @@ provider that would silently drop the tool definitions is never used.
 from __future__ import annotations
 
 import json
+import time
 import os
 import urllib.error
 import urllib.request
 from typing import Any, Callable
 
+from . import telemetry
 from .classifier import SYSTEM as CLASSIFIER_SYSTEM
-from .classifier import ClassificationError, IntentClassification, parse_classification, strict_schema
+from .classifier import ClassificationError, IntentClassification, classifier_input, parse_classification, strict_schema
 from .llm import GULLIBLE, SYSTEM, TOOL_DEFS, chat_only_note
 from .pep import Denied
 
@@ -78,10 +80,26 @@ class _Caller:
         body = {"model": self.model, "messages": messages, "max_tokens": 8000,
                 "provider": {"require_parameters": True}}
         body.update(extra)
-        resp = self.transport("/chat/completions", body)
+        t0 = time.time()
+        base = {"provider": "openrouter", "model": self.model, "tools_sent": len(extra.get("tools") or []),
+                "messages": len(messages)}
+        try:
+            resp = self.transport("/chat/completions", body)
+        except Exception as e:
+            telemetry.log("model.call", ok=False, **base, ms=round((time.time() - t0) * 1000),
+                          error_type=type(e).__name__, error=str(e)[:500])
+            raise
         if "error" in resp:
+            telemetry.log("model.call", ok=False, **base, ms=round((time.time() - t0) * 1000), error=str(resp["error"])[:500])
             raise OpenRouterError(f"OpenRouter error: {resp['error']}")
-        self.models_seen.append(resp.get("model", self.model))
+        served = resp.get("model", self.model)
+        self.models_seen.append(served)
+        choice = (resp.get("choices") or [{}])[0]
+        usage = resp.get("usage") or {}
+        telemetry.log("model.call", ok=True, **base, served_by=served, ms=round((time.time() - t0) * 1000),
+                      stop_reason=choice.get("finish_reason"),
+                      tool_calls=[c["function"]["name"] for c in (choice.get("message") or {}).get("tool_calls") or []],
+                      input_tokens=usage.get("prompt_tokens"), output_tokens=usage.get("completion_tokens"))
         return resp
 
 
@@ -97,9 +115,12 @@ class OpenRouterModel:
         self.on_text = None  # called with text the model writes before its tool calls (chat UI)
         self.chat_only = False  # no token for this request: send no tools at all
 
-    def run(self, request: str, rt) -> None:
+    def run(self, request: str, rt, history: list[dict] | tuple = ()) -> None:
         system = self.system + (chat_only_note() if self.chat_only else "")
-        messages: list[dict] = [{"role": "system", "content": system}, {"role": "user", "content": request}]
+        # Earlier turns come back as plain text: their tool results and tokens are gone.
+        messages: list[dict] = [{"role": "system", "content": system},
+                                *({"role": h["role"], "content": h["text"]} for h in history),
+                                {"role": "user", "content": request}]
         extra = {} if self.chat_only else {"tools": OPENAI_TOOLS}
         for _ in range(self.max_turns):
             resp = self.caller.chat(messages, **extra)
@@ -142,9 +163,10 @@ class OpenRouterClassifier:
         self.name = f"classifier over OpenRouter ({model})"
         self.raw: dict = {}
 
-    def classify(self, request: str) -> IntentClassification:
+    def classify(self, request: str, earlier: tuple[str, ...] = ()) -> IntentClassification:
         resp = self.caller.chat(
-            [{"role": "system", "content": CLASSIFIER_SYSTEM}, {"role": "user", "content": request}],
+            [{"role": "system", "content": CLASSIFIER_SYSTEM},
+             {"role": "user", "content": classifier_input(request, earlier)}],
             max_tokens=1024,
             response_format={"type": "json_schema",
                              "json_schema": {"name": "intent", "strict": True, "schema": strict_schema()}})

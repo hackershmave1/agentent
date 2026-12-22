@@ -78,7 +78,15 @@ class World:
         spec = TOOLS[tool]
         if self.verifier is None:
             raise TokenError("no token server configured")
-        self.verifier.verify(token, audience=spec.audience, scope=spec.scope)
+        from . import telemetry
+        try:
+            claims = self.verifier.verify(token, audience=spec.audience, scope=spec.scope)
+        except TokenError as e:
+            telemetry.log("auth.tool.verify", ok=False, tool=tool, audience=spec.audience, scope=spec.scope,
+                          token_fp=telemetry.fingerprint(token), error=str(e))
+            raise
+        telemetry.log("auth.tool.verify", ok=True, tool=tool, audience=spec.audience, scope=spec.scope,
+                      jti=claims.get("jti"))
 
     def read_emails(self, token, folder="inbox", max_count=10):
         self._auth(token, "read_emails")
