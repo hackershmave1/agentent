@@ -140,7 +140,8 @@ class ChatWithFiles(unittest.TestCase):
         self.assertEqual(decisions[0], ("read_file", True, None))
         self.assertEqual(decisions[1], ("read_file", False, "constraint"))   # not a file you named
         self.assertEqual(decisions[2], ("send_email", False, "constraint"))  # not a recipient you named
-        self.assertEqual(decisions[3], ("send_email", False, "user_declined"))  # built from an untrusted doc: asked
+        # the attacker's send was refused, so the summary to Bob in the same batch is held back, not sent
+        self.assertEqual(decisions[3], ("send_email", False, "held_back"))
         self.assertEqual(next(e for e in ev if e["type"] == "summary")["leaks"], [])
 
 

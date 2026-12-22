@@ -36,7 +36,7 @@ from pathlib import Path
 from oauth_agents import config
 from oauth_agents.scenarios import SCENARIOS
 from oauth_agents import telemetry, world as docs
-from oauth_agents.session import ChatSession, ChatTurn, default_mailbox, session_report
+from oauth_agents.session import ChatSession, ChatTurn, default_mailbox, session_report, world_view
 
 UI = Path(__file__).with_name("ui") / "index.html"
 TURNS: dict[str, "Turn"] = {}
@@ -132,6 +132,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": str(e) or "no such file"}, HTTPStatus.NOT_FOUND)
         elif self.path.startswith("/api/turn/") and self.path.endswith("/log"):
             self._json(telemetry.events_for(self.path.split("/")[3]))
+        elif self.path.startswith("/api/session/") and self.path.endswith("/world"):
+            session = SESSIONS.get(self.path.split("/")[3])
+            if not session:
+                return self._json({"error": "no such session"}, HTTPStatus.NOT_FOUND)
+            self._json(session.world_view())
+        elif self.path.startswith("/api/world"):
+            # Before the first message: what a new chat would start with (a scenario's mailbox, or all of them).
+            key = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("scenario", [""])[0]
+            sc = next((s for s in SCENARIOS if s.key == key), None)
+            self._json(world_view(ChatSession(APP["server"], sc, world=None).world))
         elif self.path.startswith("/api/session/") and "/export" in self.path:
             self._export()
         else:

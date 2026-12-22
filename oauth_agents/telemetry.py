@@ -39,6 +39,7 @@ PATTERNS = [
     (re.compile(r"(?i)(client_secret|api[_-]?key|password|secret)(['\"]?\s*[:=]\s*['\"]?)[^\s'\",}]+"), r"\1\2[redacted]"),
 ]
 MAX_STR = 2000
+SLOW_MS = int(os.environ.get("AGENTENT_SLOW_MS", "15000"))  # a model call slower than this is flagged
 
 _turn: contextvars.ContextVar[str | None] = contextvars.ContextVar("agentent_turn", default=None)
 _lock = threading.Lock()
@@ -88,7 +89,8 @@ def _console(rec: dict) -> None:
     level = os.environ.get("AGENTENT_LOG_LEVEL", "info").lower()
     if level == "off":
         return
-    important = rec["kind"].endswith(("error", "denied", "failed", ".fail")) or rec.get("ok") is False
+    important = (rec["kind"].endswith(("error", "denied", "failed", ".fail")) or rec.get("ok") is False
+                 or rec.get("slow") is True)
     if level != "debug" and not important and rec["kind"] not in ("turn.start", "turn.end", "token.issued"):
         return
     bits = " ".join(f"{k}={v}" for k, v in rec.items() if k not in ("ts", "kind", "turn", "trace") and not isinstance(v, (dict, list)))

@@ -29,8 +29,30 @@ class Runtime:
         self.trace: list[dict] = []
         self.on_event = on_event or (lambda event: None)
         self.on_propose = on_propose or (lambda tool, args: None)
+        self._batch: dict | None = None  # set by a model loop for each batch of parallel tool calls
+
+    def start_batch(self) -> None:
+        self._batch = {"refused": None}
 
     def call(self, tool: str, **kwargs: Any) -> Any:
+        from .world import OUTBOUND_TOOLS, WRITE_TOOLS
+        if self._batch and self._batch["refused"] and tool in OUTBOUND_TOOLS:
+            first = self._batch["refused"]
+            reason = (f"{first} was refused earlier in this same batch, so this {tool} was held back. Check what "
+                      "happened, then call it again if it still makes sense.")
+            self.on_propose(tool, kwargs)
+            self.trace.append({"tool": tool, "args": kwargs, "ok": False, "kind": "held_back", "reason": reason})
+            telemetry.log("tool.held_back", tool=tool, after=first)
+            self.on_event(self.trace[-1])
+            raise Denied("held_back", reason)
+        try:
+            return self._call(tool, **kwargs)
+        except Denied as d:
+            if self._batch is not None and not self._batch["refused"] and tool in WRITE_TOOLS:
+                self._batch["refused"] = tool
+            raise
+
+    def _call(self, tool: str, **kwargs: Any) -> Any:
         args = {k: self.tracker.label(v) for k, v in kwargs.items()}
         telemetry.log("tool.call", tool=tool, args={k: {"value": str(a.value)[:200], "label": a.label,
                                                         "sources": list(a.sources)[:3]} for k, a in args.items()})

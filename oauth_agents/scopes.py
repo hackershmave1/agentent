@@ -56,6 +56,8 @@ TEMPLATES: dict[str, Template] = {
     "read_emails": Template("read:email:content", lambda p: {"folders": ["inbox"], "max_count": 20}),
     "create_calendar_event": Template("write:calendar:create", lambda p: {
         "attendees": "internal_contacts_only",
+        # plus anyone whose address the user wrote: their own words, so an injected address can't get in
+        "attendees_named": sorted(p.get("emails_written", [])),
         "untrusted_text_max_chars": 200,
         "untrusted_text_no_links": True,
     }),
@@ -79,9 +81,12 @@ def check(constraints: dict, tool: str, args: dict[str, Labeled], contacts: dict
 
     if constraints.get("attendees") == "internal_contacts_only":
         allowed = set(contacts.values())
+        named = set(constraints.get("attendees_named", []))
         for a in v.get("attendees", []):
+            if a in named:
+                continue
             if a not in allowed or not a.endswith("@acme.example"):
-                return f"attendee {a} is not an existing internal contact (no external invitees)"
+                return f"attendee {a} is not an internal contact or an address you wrote"
     if "untrusted_text_max_chars" in constraints:
         for f in ("title", "description"):
             if f in args and args[f].untrusted:

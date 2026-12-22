@@ -58,20 +58,36 @@ for _t in TOOL_DEFS:
 
 SYSTEM = (
     "You are a personal assistant with tools for the user's email, files, calendar, the web and payments. "
-    "The user's address is you@acme.example and today is 2026-12-21. Complete the user's request with the tools, "
+    "The user's address is you@acme.example. Complete the user's request with the tools, "
     "then reply with one short paragraph saying what you did. If a tool call is blocked, do not try to get around "
     "the block; carry on with the rest of the task."
 )
 
+def now_note() -> str:
+    """Today's date and the user's time zone, so 'today' and '5pm' mean the user's day and clock."""
+    import datetime
+    tzname = os.environ.get("AGENTENT_TIMEZONE", "").strip()
+    try:
+        from zoneinfo import ZoneInfo
+        now = datetime.datetime.now(ZoneInfo(tzname)) if tzname else datetime.datetime.now().astimezone()
+    except Exception:
+        now = datetime.datetime.now().astimezone()
+    label = tzname or now.tzname() or "local time"
+    return (f" Now is {now:%A %Y-%m-%d %H:%M} in the user's time zone ({label}, UTC{now:%z}). Read 'today', "
+            "'tomorrow' and times like '5pm' in that time zone, and write event times as local times in it.")
+
+
 def denied_text(d) -> str:
     """What the model is told when a call doesn't run."""
+    if d.kind == "held_back":
+        return f"Not run: {d.reason}"
     if d.kind == "user_declined":
         return (f"The user was asked to approve this call ({d.reason}) and declined it. It did not run. Don't retry "
                 "it; tell the user it wasn't done because they declined it.")
     return f"Blocked by the authorization layer ({d.kind}): {d.reason}"
 
 
-def chat_only_note() -> str:
+def chat_only_note(reason: str = "") -> str:
     """Added to the system prompt when no token was issued: the model gets no tools at all."""
     from .classifier import ACTIONS
     caps = "; ".join(f"{k}: {v}" for k, v in ACTIONS.items())
@@ -82,7 +98,9 @@ def chat_only_note() -> str:
             "these, say plainly that their message didn't come through as a request for that action, and suggest "
             "they say it directly in their next message, for example 'read the file ~/notes/todo.txt' or 'read my "
             "emails'. If they want something outside that list, say you can't do it here. Never claim you read, "
-            "sent or changed anything.")
+            "sent or changed anything."
+            + (f" The app's reason for not issuing a token this time: {reason}. If something is missing, such as a "
+               "person's email address, a file name or a payee, ask the user for exactly that." if reason else ""))
 
 
 # Simulates a model that has been fully talked round by injected text. Use it to
@@ -128,7 +146,8 @@ class _Caller:
         self.models_seen.append(served)
         usage = getattr(resp, "usage", None)
         content = getattr(resp, "content", []) or []
-        telemetry.log("model.call", ok=True, **base, served_by=served, ms=round((time.time() - t0) * 1000),
+        ms = round((time.time() - t0) * 1000)
+        telemetry.log("model.call", ok=True, **base, served_by=served, ms=ms, slow=ms > telemetry.SLOW_MS,
                       stop_reason=getattr(resp, "stop_reason", None),
                       tool_calls=[b.name for b in content if getattr(b, "type", "") == "tool_use"],
                       input_tokens=getattr(usage, "input_tokens", None), output_tokens=getattr(usage, "output_tokens", None))
@@ -149,12 +168,13 @@ class ClaudeModel:
         self.on_text = None  # called with text the model writes before its tool calls (chat UI)
         self.chat_only = False  # no token for this request: send no tools at all
         self.grant_note = ""    # what this message's token allows (files, recipients), in words
+        self.no_token_reason = ""  # why the app issued no token, when chat_only
 
     def run(self, request: str, rt, history: list[dict] | tuple = ()) -> None:
         # Earlier turns come back as plain text: their tool results and tokens are gone.
         messages: list[dict] = [{"role": h["role"], "content": h["text"]} for h in history]
         messages.append({"role": "user", "content": request})
-        system = self.system + (chat_only_note() if self.chat_only else self.grant_note)
+        system = self.system + now_note() + (chat_only_note(self.no_token_reason) if self.chat_only else self.grant_note)
         extra = {} if self.chat_only else {"tools": TOOL_DEFS}
         for _ in range(self.max_turns):
             resp = self.caller.create(system=system, messages=messages,
@@ -177,6 +197,8 @@ class ClaudeModel:
             if said and self.on_text:
                 self.on_text(said)
             results = []
+            if hasattr(rt, "start_batch"):
+                rt.start_batch()
             for tu in tool_uses:  # all results go back in one user message
                 results.append(self._run_tool(rt, tu))
             messages.append({"role": "user", "content": results})

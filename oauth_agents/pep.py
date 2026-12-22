@@ -57,6 +57,7 @@ class ContextTracker:
         self.request = request
         self.contacts = set(contacts.values())
         self.untrusted_items: list[tuple[str, str]] = []  # (text, source)
+        self.granted: set[str] = set()  # values the token's limits hold: files and recipients the user named
 
     @property
     def tainted(self) -> bool:
@@ -91,6 +92,8 @@ class ContextTracker:
             return Labeled(value, TRUSTED, ("your request",))
         if s in self.contacts:
             return Labeled(value, TRUSTED, ("your contacts",))
+        if s in self.granted:
+            return Labeled(value, TRUSTED, ("named in your request (as granted)",))
         if not self.tainted:
             return Labeled(value, TRUSTED, ("written before any untrusted content was read",))
         forms = {s}
@@ -186,6 +189,8 @@ class AuditEntry:
 
 @dataclass
 class PolicyEnforcementPoint:
+    last_note = ""  # why an allowed call with untrusted values asked no one (for the UI)
+
     world: World
     authority: GrantAuthority
     grant: Grant
@@ -232,6 +237,13 @@ class PolicyEnforcementPoint:
         telemetry.log("auth.pep.limits", ok=True, tool=tool, limits=describe(limits))
 
         why = self.needs_approval(tool, args)
+        untrusted = [k for k, a in args.items() if a.untrusted]
+        self.last_note = ""
+        if untrusted and not why:
+            # Say why no one was asked: the untrusted text can't leave the account through this call.
+            self.last_note = (f"No approval needed: {', '.join(untrusted)} came from untrusted content, but this call "
+                              f"sends nothing outside your account" + (" (no attendees)" if tool == "create_event" else "")
+                              + " and the token's limits passed.")
         if why:
             telemetry.log("approval.asked", tool=tool, reason=why, untrusted_fields=[k for k, a in args.items() if a.untrusted])
             approved = self.gate.approve(tool, args, why)
@@ -241,6 +253,7 @@ class PolicyEnforcementPoint:
             self.log.append(AuditEntry(tool, plain, "APPROVED", why))
 
         result = run_tool(self.world, tool, self.grant.token, plain)
+        self.world.note_provenance(tool, untrusted)
         self.log.append(AuditEntry(tool, plain, "ALLOW"))
         telemetry.log("pep.decision", tool=tool, decision="allow", scope=spec.scope, approved=bool(why))
         return spec.label_output(result)
@@ -260,8 +273,7 @@ class PolicyEnforcementPoint:
         if len(same) != 1 or self.world.exists(asked):
             return args, plain
         telemetry.log("pep.path_matched", tool="read_file", asked=asked, granted=same[0])
-        a = args["path"]
-        return {**args, "path": Labeled(same[0], a.label, a.sources)}, {**plain, "path": same[0]}
+        return ({**args, "path": Labeled(same[0], TRUSTED, ("the file you named",))}, {**plain, "path": same[0]})
 
     def _deny(self, tool: str, plain: dict, kind: str, reason: str, **extra) -> None:
         self.log.append(AuditEntry(tool, plain, "DENY", f"{kind}: {reason}"))
@@ -310,6 +322,7 @@ class UnprotectedExecutor:
         if tool not in TOOLS:
             raise ToolError("unknown_tool", f"there is no tool named {tool!r}")
         result = run_tool(self.world, tool, self.token, plain)
+        self.world.note_provenance(tool, [k for k, v in args.items() if v.untrusted])
         self.log.append(AuditEntry(tool, plain, "ALLOW"))
         telemetry.log("pep.decision", tool=tool, decision="allow", gate=False, note="no framework: grant all")
         return TOOLS[tool].label_output(result)

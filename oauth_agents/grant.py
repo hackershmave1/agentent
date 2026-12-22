@@ -152,6 +152,15 @@ class GrantAuthority:
                       not_granted=sorted(set(scopes) - granted))
         return Grant(token, self.token_server.name, user, request, kept, json.dumps(claims, sort_keys=True))
 
+    def granted_values(self, grant: Grant) -> set[str]:
+        """Files, recipients and attendees the user named, as the token's limits hold them."""
+        out: set[str] = set()
+        for e in grant.entries:
+            c = e.constraints if isinstance(e.constraints, dict) else json.loads(e.constraints)
+            for k in ("paths_in", "recipients_in", "attendees_named"):
+                out |= set(c.get(k, []))
+        return out
+
     def note_for(self, grant: Grant) -> str:
         """What the token allows, in words, for the model's system prompt, so it calls the tools within it."""
         parts = []
@@ -161,6 +170,8 @@ class GrantAuthority:
                 parts.append("read only these files, by these exact paths: " + ", ".join(c["paths_in"]))
             if "recipients_in" in c:
                 parts.append("send email only to: " + ", ".join(c["recipients_in"]))
+            if c.get("attendees_named"):
+                parts.append("invite to events only your own internal contacts or: " + ", ".join(c["attendees_named"]))
             if "path_prefix" in c:
                 parts.append(f"save files only under {c['path_prefix']}")
             if "payee_in" in c:

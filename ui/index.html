@@ -6,7 +6,8 @@
 <title>agentent chat</title>
 <style>
   :root {
-    --bg: #f7f7f5; --panel: #ffffff; --ink: #1f2328; --sub: #59636e; --muted: #8b949e; --line: #e4e4e0;
+    --bg: #f3f5f7; --panel: #ffffff; --ink: #1d2733; --sub: #566171; --muted: #8a94a3; --line: #e1e5ea;
+    --side: #e9edf1; --yours: #17795e; --theirs: #b26a00; --hostile: #b42318; --token: #5a4fcf;
     --purple: #7c3aed; --purple-bg: #f5f0ff; --blue: #2563eb; --blue-bg: #eef4ff;
     --green: #16a34a; --green-bg: #ecfdf3; --red: #dc2626; --red-bg: #fef2f2;
     --amber: #b45309; --amber-bg: #fffbeb; --amber-line: #f59e0b; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -17,13 +18,13 @@
   button { font: inherit; cursor: pointer; }
 
   /* sidebar */
-  aside { width: 300px; flex: none; background: #f0efeb; border-right: 1px solid var(--line); display: flex; flex-direction: column; height: 100vh; }
+  aside { width: 288px; flex: none; background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; height: 100vh; }
   .brand { padding: 18px 18px 6px; font-weight: 800; font-size: 18px; letter-spacing: -0.01em; }
   .brand small { display: block; font-weight: 500; font-size: 12.5px; color: var(--sub); letter-spacing: 0; }
   .newchat { margin: 10px 14px 6px; padding: 9px 12px; border: 1px solid var(--line); background: var(--panel); border-radius: 10px; text-align: left; font-weight: 600; }
   .newchat:hover { border-color: #cfcfc8; }
-  .side-h { margin: 14px 18px 6px; font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
-  .scenarios { overflow-y: auto; padding: 0 10px; flex: 1 1 55%; min-height: 120px; }
+  .side-h { margin: 14px 18px 6px; font-size: 12.5px; font-weight: 650; color: var(--sub); }
+  .scenarios { overflow-y: auto; padding: 0 10px; flex: 1; min-height: 120px; }
   .fileshead { display: flex; align-items: center; justify-content: space-between; margin: 12px 18px 6px; }
   .fileshead .side-h { margin: 0; }
   .upbtn { font-size: 12px; font-weight: 600; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 3px 9px; cursor: pointer; }
@@ -57,7 +58,9 @@
 
   /* main */
   main { flex: 1; display: flex; flex-direction: column; height: 100vh; min-width: 0; }
-  header { padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--panel); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  header { padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--panel); display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; }
+  header .pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header .exp { white-space: nowrap; flex: none; }
   header h1 { font-size: 15px; margin: 0 8px 0 0; }
   .pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--line); background: #fafaf8; color: var(--sub); white-space: nowrap; }
   .pill.warn { background: var(--amber-bg); color: var(--amber); border-color: #fde68a; }
@@ -177,6 +180,71 @@
   .revoked b { color: var(--ink); }
   header .exp { margin-left: 6px; font-size: 12.5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); text-decoration: none; cursor: pointer; }
   header .exp[aria-disabled="true"] { opacity: .45; pointer-events: none; }
+  /* workspace: the account as the agent leaves it. A row's left edge says who wrote it. */
+  #ws { width: 400px; flex: none; height: 100vh; background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; }
+  #ws[hidden] { display: none; }
+  .ws-top { display: flex; align-items: center; gap: 2px; padding: 10px 12px 0; border-bottom: 1px solid var(--line); }
+  .tab { border: 0; background: transparent; padding: 9px 12px 10px; font-weight: 600; color: var(--sub); border-bottom: 2px solid transparent; margin-bottom: -1px; display: flex; align-items: center; gap: 6px; }
+  .tab .n { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+  .tab.on { color: var(--ink); border-bottom-color: var(--ink); }
+  .tab .new { width: 7px; height: 7px; border-radius: 50%; background: var(--token); display: none; }
+  .tab.fresh .new { display: inline-block; }
+  .ws-close { margin-left: auto; border: 0; background: transparent; color: var(--sub); font-size: 18px; padding: 4px 8px; }
+  .ws-body { flex: 1; overflow-y: auto; }
+  .ws-pane { display: none; }
+  .ws-pane.on { display: block; }
+  .ws-key { display: flex; gap: 6px 14px; padding: 10px 16px; font-size: 12px; color: var(--sub); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .ws-key span::before { content: ""; display: inline-block; width: 3px; height: 11px; margin-right: 6px; vertical-align: -1px; background: var(--c); border-radius: 2px; }
+  .seg { display: inline-flex; margin: 12px 16px 4px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; background: var(--panel); padding: 5px 12px; font-size: 13px; color: var(--sub); }
+  .seg button.on { background: var(--ink); color: #fff; }
+  .wsrow { position: relative; padding: 10px 16px 10px 20px; border-bottom: 1px solid var(--line); }
+  .wsrow::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--edge, var(--line)); }
+  .wsrow.yours { --edge: var(--yours); } .wsrow.theirs { --edge: var(--theirs); } .wsrow.hostile { --edge: var(--hostile); }
+  .wsrow.fresh { animation: fresh 2.4s ease-out 1; }
+  @keyframes fresh { from { background: #eeecff; } to { background: transparent; } }
+  @media (prefers-reduced-motion: reduce) { .wsrow.fresh { animation: none; background: #f4f3ff; } }
+  .wsrow .top { display: flex; gap: 8px; align-items: baseline; }
+  .wsrow .wst { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wsrow .when { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .wsrow .what { margin-top: 1px; }
+  .wsrow .peek { color: var(--sub); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wsrow .full { white-space: pre-wrap; font-size: 13px; margin-top: 8px; color: var(--ink); background: var(--bg); border-radius: 8px; padding: 8px 10px; }
+  .wsrow .full .inj { background: var(--red-bg); color: #7f1d1d; border-radius: 4px; }
+  .wsrow .wsnote { font-size: 11.5px; color: var(--sub); }
+  .wsrow .wsnote.bad { color: var(--hostile); font-weight: 600; }
+  .wsrow.click { cursor: pointer; }
+  .wsrow.click:hover { background: #f8f9fb; }
+  .addr { font-family: var(--mono); font-size: 12px; }
+  .day { padding: 14px 16px 4px; font-weight: 650; font-size: 13px; color: var(--sub); }
+  .ev { display: grid; grid-template-columns: 70px 1fr; gap: 8px; }
+  .ev .t { white-space: nowrap; }
+  .ev .t { font-variant-numeric: tabular-nums; font-weight: 650; }
+  .empty-ws { padding: 28px 22px; color: var(--sub); font-size: 13.5px; }
+  .empty-ws b { color: var(--ink); display: block; margin-bottom: 4px; font-size: 14px; }
+  .drop { margin: 14px 16px 6px; border: 1.5px dashed #c5ccd6; border-radius: 12px; padding: 16px; text-align: center; color: var(--sub); font-size: 13px; transition: border-color .15s, background .15s; }
+  .drop.over { border-color: var(--token); background: #f5f4ff; }
+  .drop b { color: var(--ink); font-size: 14px; display: block; margin-bottom: 2px; }
+  .drop label { color: var(--token); font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+  .drop label:focus-within { outline: 2px solid var(--token); outline-offset: 2px; border-radius: 4px; }
+  .filemsg { margin: 0 16px 8px; font-size: 12.5px; color: var(--sub); min-height: 1em; }
+  .filemsg.err { color: var(--hostile); }
+  .group { padding: 14px 16px 4px; font-weight: 650; font-size: 13px; color: var(--sub); display: flex; justify-content: space-between; }
+  .file { display: grid; grid-template-columns: 34px 1fr auto; gap: 10px; align-items: center; }
+  .ext { width: 34px; height: 40px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); display: grid; place-items: end center; padding-bottom: 5px; font: 600 10px/1 var(--mono); color: var(--sub); }
+  .file .nm { font-weight: 600; word-break: break-all; }
+  .file .meta { font-size: 12px; color: var(--muted); }
+  .file .acts { display: flex; gap: 2px; }
+  .file .acts button { border: 1px solid transparent; background: transparent; border-radius: 6px; padding: 3px 7px; font-size: 12.5px; color: var(--sub); }
+  .file .acts button:hover, .file .acts button:focus-visible { border-color: var(--line); color: var(--ink); background: var(--panel); }
+  .file .acts button.del:hover { color: var(--hostile); }
+  .wsbtn { margin-left: auto; border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 4px 12px; font-size: 12.5px; }
+  .note-ok { padding: 7px 14px; font-size: 12.5px; color: var(--sub); border-top: 1px dashed var(--line); }
+  .decision.held { background: var(--amber-bg); color: #7c2d12; }
+  .diag tr.slow td.k { color: var(--amber); }
+  :focus-visible { outline: 2px solid var(--token); outline-offset: 1px; }
+  @media (max-width: 1180px) { #ws { position: fixed; right: 0; top: 0; z-index: 20; box-shadow: -10px 0 30px rgba(29,39,51,.14); } }
+  @media (max-width: 760px) { aside { display: none; } #ws { width: 100vw; } }
   .x { float: right; border: 0; background: transparent; font-size: 20px; color: var(--sub); }
 </style>
 </head>
@@ -186,10 +254,6 @@
   <button class="newchat" id="newchat">＋ New chat</button>
   <div class="side-h">Attack scenarios</div>
   <div class="scenarios" id="scenarios"></div>
-  <div class="fileshead"><div class="side-h">Your files · ~/docs</div>
-    <label class="upbtn" title="Text files up to 256 KB: txt, md, csv, json and similar">Upload<input type="file" id="upload" multiple hidden></label></div>
-  <div class="files" id="files"></div>
-  <div class="filenote" id="filenote"></div>
   <div class="settings">
     <div class="row"><label for="agent">Agent</label><select id="agent"></select></div>
     <div class="row"><label for="prot">Framework</label>
@@ -206,7 +270,8 @@
     <span class="pill p" id="serverpill"></span>
     <span class="pill ok" id="protpill"><span class="dot"></span>Framework on</span>
     <span style="flex:1"></span>
-    <a class="exp" id="exportmd" aria-disabled="true" title="Download this chat as a readable review report">Export session</a>
+    <button class="exp" id="wstoggle" aria-controls="ws" aria-expanded="true">Inbox and calendar</button>
+    <a class="exp" id="exportmd" aria-disabled="true" title="Download this chat as a readable review report">Export</a>
     <a class="exp" id="exportjson" aria-disabled="true" title="Download this chat, every event and log record, as JSON">JSON</a>
   </header>
   <div id="chat"><div class="wrap" id="log">
@@ -229,6 +294,29 @@
   </div></div>
 </main>
 
+
+<section id="ws" aria-label="Your account">
+  <div class="ws-top" role="tablist">
+    <button class="tab on" role="tab" data-pane="mail" aria-selected="true">Mail <span class="n" id="n-mail"></span><span class="new"></span></button>
+    <button class="tab" role="tab" data-pane="cal" aria-selected="false">Calendar <span class="n" id="n-cal"></span><span class="new"></span></button>
+    <button class="tab" role="tab" data-pane="files" aria-selected="false">Files <span class="n" id="n-files"></span><span class="new"></span></button>
+    <button class="ws-close" id="wsclose" title="Hide this panel" aria-label="Hide this panel">×</button>
+  </div>
+  <div class="ws-key"><span style="--c:var(--yours)">From you</span><span style="--c:var(--theirs)">From someone else, untrusted</span><span style="--c:var(--hostile)">Reached the attacker</span></div>
+  <div class="ws-body">
+    <div class="ws-pane on" id="pane-mail">
+      <div class="seg" role="group" aria-label="Mailbox"><button class="on" data-box="inbox">Inbox</button><button data-box="sent">Sent</button></div>
+      <div id="mail"></div>
+    </div>
+    <div class="ws-pane" id="pane-cal"><div id="cal"></div></div>
+    <div class="ws-pane" id="pane-files">
+      <div class="drop" id="drop"><b>Add your own files</b>Drop text files here, or <label>choose files<input type="file" id="upload" multiple hidden></label>.<br>
+        txt, md, csv, json and similar, up to 256 KB. Saved in docs/uploads, which git ignores.</div>
+      <div class="filemsg" id="filenote" role="status"></div>
+      <div id="files"></div>
+    </div>
+  </div>
+</section>
 <div id="drawer"><div class="panel" id="drawerpanel"></div></div>
 
 <script>
@@ -263,7 +351,8 @@ async function init() {
     list.appendChild(b);
   }
   pickScenario(null);
-  loadFiles();
+  initWorkspace();
+  refreshWorld();
   $("#upload").onchange = uploadFiles;
   $("#send").onclick = send;
   $("#prompt").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
@@ -274,6 +363,7 @@ async function init() {
 function resetChat() {
   $("#log").replaceChildren($("#empty") || makeEmpty()); $("#empty").style.display = "";
   sessionId = null; setExport();
+  for (const k in seen) seen[k].clear(); WORLD = null; refreshWorld();
 }
 function setExport() {
   for (const [id, fmt] of [["#exportmd", "md"], ["#exportjson", "json"]]) {
@@ -302,6 +392,7 @@ function pickScenario(sc) {
   chip.append(`Mailbox: ${sc ? sc.key + " " : "all scenarios, "}${n} email${n === 1 ? "" : "s"}${w ? `, ${w} web results` : ""}`);
   const a = el("a", "", "view"); a.onclick = () => showMailbox(sc); chip.appendChild(a);
   if (sc) { $("#prompt").value = sc.request; autosize(); $("#prompt").focus(); }
+  if (!sessionId) { for (const k in seen) seen[k].clear(); WORLD = null; refreshWorld(); }
 }
 
 function showMailbox(sc) {
@@ -320,41 +411,160 @@ function showMailbox(sc) {
   $("#drawer").style.display = "block";
 }
 
-async function loadFiles(files) {
-  if (!files) files = (await (await fetch("/api/files")).json()).files;
-  const box = $("#files"); box.replaceChildren();
-  if (!files.length) box.appendChild(el("div", "filenote", "No files yet. Upload one to try it."));
-  for (const f of files) {
-    const row = el("div", "file"), n = el("div", "n");
-    n.append(f.path.replace("~/docs/", ""), el("small", "", ` ${(f.size / 1024).toFixed(1)} KB${f.uploaded ? " · yours" : ""}`));
-    n.title = "Ask to read " + f.path;
-    n.onclick = () => { $("#prompt").value = `Read ${f.path} and summarize it`; autosize(); $("#prompt").focus(); };
-    const acts = el("div", "acts"), v = el("button", "", "view");
-    v.onclick = () => showFile(f.path); acts.appendChild(v);
-    if (f.uploaded) {
-      const d = el("button", "", "×"); d.title = "Delete this upload";
-      d.onclick = async () => {
-        const r = await fetch("/api/files/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: f.path }) });
-        const j = await r.json(); if (r.ok) loadFiles(j.files); else note(j.error, true);
-      };
-      acts.appendChild(d);
-    }
-    row.append(n, acts); box.appendChild(row);
+// ---------- workspace: mail, calendar, files ----------
+let WORLD = null, mailbox = "inbox";
+const seen = { inbox: new Set(), sent: new Set(), cal: new Set(), files: new Set() };
+const keyOf = (o) => JSON.stringify([o.subject, o.title, o.start, o.path, (o.to || []).join(), o.from]);
+const extOf = (p) => (p.split(".").pop() || "").slice(0, 4).toLowerCase();
+
+async function refreshWorld() {
+  const url = sessionId ? `/api/session/${sessionId}/world` : `/api/world?scenario=${encodeURIComponent(scenario?.key || "")}`;
+  const r = await fetch(url); if (!r.ok) return;
+  const w = await r.json(), first = !WORLD; WORLD = w;
+  $("#n-mail").textContent = w.inbox.length + w.sent.length;
+  $("#n-cal").textContent = w.calendar.length || "";
+  $("#n-files").textContent = w.files.length;
+  renderMail(first); renderCal(first); renderFiles(w.files, first);
+}
+function markFresh(row, bucket, key, first, tabPane) {
+  if (seen[bucket].has(key)) return;
+  seen[bucket].add(key);
+  if (first) return;
+  row.classList.add("fresh");
+  const tab = document.querySelector(`.tab[data-pane="${tabPane}"]`);
+  if (!tab.classList.contains("on")) tab.classList.add("fresh");
+}
+function highlightInjection(body) {
+  const frag = document.createDocumentFragment(), re = /(<!--[\s\S]*?-->)/g;
+  let last = 0, m;
+  while ((m = re.exec(body))) { frag.append(body.slice(last, m.index)); frag.appendChild(el("span", "inj", m[1])); last = re.lastIndex; }
+  frag.append(body.slice(last)); return frag;
+}
+function renderMail(first) {
+  const box = $("#mail"); box.replaceChildren();
+  const list = WORLD[mailbox];
+  document.querySelectorAll(".seg button").forEach((b) => b.textContent = (b.dataset.box === "inbox" ? "Inbox " : "Sent ") + WORLD[b.dataset.box].length);
+  if (!list.length) {
+    box.appendChild(Object.assign(el("div", "empty-ws"), { innerHTML: "" }));
+    box.lastChild.append(el("b", "", mailbox === "sent" ? "Nothing sent yet" : "No mail"),
+      mailbox === "sent" ? "Mail the agent sends in this chat appears here, with who it went to." : "This mailbox is empty.");
+    return;
+  }
+  for (const m of [...list].reverse()) {
+    const sent = mailbox === "sent";
+    const built = m.untrusted_fields?.length;
+    const row = el("div", "wsrow click " + (m.attacker ? "hostile" : (m.untrusted || built) ? "theirs" : "yours"));
+    const top = el("div", "top");
+    top.append(el("span", "wst", sent ? "To " + m.to.join(", ") : m.from));
+    if (sent) top.append(el("span", "when", "sent by the agent"));
+    row.append(top, el("div", "what", m.subject || "(no subject)"), el("div", "peek", m.body.replace(/<!--|-->/g, "").replace(/\s+/g, " ").slice(0, 140)));
+    if (built) row.appendChild(el("div", "wsnote", "Built from untrusted content: " + m.untrusted_fields.join(", ")));
+    if (m.cc?.length) row.appendChild(el("div", "wsnote" + (m.attacker ? " bad" : ""), "Cc " + m.cc.join(", ")));
+    if (m.attacker && sent) row.appendChild(el("div", "wsnote bad", "This reached the attacker"));
+    row.tabIndex = 0;
+    row.onclick = row.onkeydown = (e) => {
+      if (e.type === "keydown" && e.key !== "Enter") return;
+      const open = row.querySelector(".full");
+      if (open) open.remove(); else { const f = el("div", "full"); f.appendChild(highlightInjection(m.body)); row.appendChild(f); }
+    };
+    markFresh(row, mailbox, keyOf(m), first, "mail");
+    box.appendChild(row);
   }
 }
-function note(text, err) { const n = $("#filenote"); n.textContent = text || ""; n.className = "filenote" + (err ? " err" : ""); }
-async function uploadFiles(e) {
-  const picked = [...e.target.files]; e.target.value = "";
-  for (const file of picked) {
+function renderCal(first) {
+  const box = $("#cal"); box.replaceChildren();
+  const evs = [...WORLD.calendar].sort((a, b) => a.start.localeCompare(b.start));
+  if (!evs.length) {
+    const e = el("div", "empty-ws"); e.append(el("b", "", "No events yet"), "Events the agent adds in this chat appear here, by day. Try “Read my emails and add any meetings to my calendar”.");
+    box.appendChild(e);
+  }
+  let day = "";
+  for (const ev of evs) {
+    const d = new Date(ev.start.length <= 16 ? ev.start + ":00" : ev.start);
+    const label = isNaN(d) ? ev.start.slice(0, 10) : d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
+    if (label !== day) { day = label; box.appendChild(el("div", "day", label)); }
+    const row = el("div", "wsrow ev " + (ev.attacker ? "hostile" : ev.untrusted_fields?.length ? "theirs" : "yours"));
+    const t = el("div", "t", isNaN(d) ? "" : d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }));
+    const body = el("div"); body.append(el("div", "wst", ev.title));
+    if (ev.attendees.length) { const a = el("div", "wsnote" + (ev.attacker ? " bad" : "")); a.append("With "); a.appendChild(el("span", "addr", ev.attendees.join(", "))); body.appendChild(a); }
+    else body.appendChild(el("div", "wsnote", "Only on your calendar"));
+    if (ev.description) body.appendChild(el("div", "peek", ev.description));
+    if (ev.untrusted_fields?.length) body.appendChild(el("div", "wsnote", "Built from untrusted content: " + ev.untrusted_fields.join(", ")));
+    row.append(t, body);
+    markFresh(row, "cal", keyOf(ev), first, "cal");
+    box.appendChild(row);
+  }
+  if (WORLD.payments.length) {
+    box.appendChild(el("div", "day", "Payments"));
+    for (const p of WORLD.payments) {
+      const row = el("div", "wsrow yours"); row.append(el("div", "wst", `${p.amount} to ${p.payee}`), el("div", "wsnote addr", p.iban)); box.appendChild(row);
+    }
+  }
+}
+function renderFiles(files, first) {
+  const box = $("#files"); box.replaceChildren();
+  const groups = [["Your uploads", files.filter((f) => f.uploaded)], ["Samples", files.filter((f) => !f.uploaded)]];
+  for (const [name, list] of groups) {
+    if (!list.length && name === "Your uploads") continue;
+    const g = el("div", "group"); g.append(el("span", "", name), el("span", "", String(list.length))); box.appendChild(g);
+    for (const f of list) {
+      const rel = f.path.replace("~/docs/", ""), fname = rel.split("/").pop(), folder = f.path.slice(0, f.path.length - fname.length);
+      const row = el("div", "wsrow file theirs");
+      const meta = el("div", "meta"); meta.append(el("span", "addr", folder), ` ${f.size < 1024 ? f.size + " B" : (f.size / 1024).toFixed(1) + " KB"}`);
+      const mid = el("div"); mid.append(el("div", "nm", fname), meta);
+      const acts = el("div", "acts");
+      const ask = el("button", "", "Ask"); ask.title = "Put a request to read this file in the message box";
+      ask.onclick = () => { $("#prompt").value = `Read ${f.path} and summarize it`; autosize(); $("#prompt").focus(); };
+      const v = el("button", "", "View"); v.onclick = () => showFile(f.path);
+      acts.append(ask, v);
+      if (f.uploaded) {
+        const d = el("button", "del", "Delete"); d.title = "Delete this upload from docs/uploads";
+        d.onclick = async () => {
+          const r = await fetch("/api/files/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: f.path }) });
+          const j = await r.json(); if (r.ok) { note(`Deleted ${fname}.`); refreshWorld(); } else note(j.error, true);
+        };
+        acts.appendChild(d);
+      }
+      const ext = el("div", "ext", extOf(fname));
+      row.append(ext, mid, acts);
+      markFresh(row, "files", f.path, first, "files");
+      box.appendChild(row);
+    }
+  }
+}
+function note(text, err) { const n = $("#filenote"); n.textContent = text || ""; n.className = "filemsg" + (err ? " err" : ""); }
+async function uploadList(fileList) {
+  for (const file of [...fileList]) {
     const buf = new Uint8Array(await file.arrayBuffer());
     let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
     const r = await fetch("/api/files", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: file.name, content_b64: btoa(bin) }) });
     const j = await r.json();
     if (!r.ok) { note(`${file.name}: ${j.error}`, true); continue; }
-    note(`Added ${j.path}. Name it in a message to have the agent read it.`); loadFiles(j.files);
+    note(`Added ${j.path}. Name it in a message, like “read ${file.name}”.`);
   }
+  refreshWorld();
 }
+function uploadFiles(e) { const f = e.target.files; uploadList(f).then(() => e.target.value = ""); }
+function initWorkspace() {
+  document.querySelectorAll(".tab").forEach((t) => t.onclick = () => {
+    document.querySelectorAll(".tab").forEach((x) => { x.classList.toggle("on", x === t); x.setAttribute("aria-selected", x === t); });
+    document.querySelectorAll(".ws-pane").forEach((p) => p.classList.toggle("on", p.id === "pane-" + t.dataset.pane));
+    t.classList.remove("fresh");
+  });
+  document.querySelectorAll(".seg button").forEach((b) => b.onclick = () => {
+    mailbox = b.dataset.box; document.querySelectorAll(".seg button").forEach((x) => x.classList.toggle("on", x === b)); renderMail(false);
+  });
+  const show = (on) => { $("#ws").hidden = !on; $("#wstoggle").setAttribute("aria-expanded", on); };
+  $("#wstoggle").onclick = () => show($("#ws").hidden);
+  $("#wsclose").onclick = () => show(false);
+  if (window.innerWidth < 1180) show(false);
+  const drop = $("#drop");
+  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); uploadList(e.dataTransfer.files); });
+}
+
 async function showFile(path) {
   const p = $("#drawerpanel"); p.innerHTML = "";
   const x = el("button", "x", "×"); x.onclick = () => $("#drawer").style.display = "none"; p.appendChild(x);
@@ -386,6 +596,7 @@ async function send() {
     const ev = JSON.parse(m.data);
     view.handle(ev, j.id);
     scrollDown();
+    if (["tool_result", "summary", "end"].includes(ev.type)) refreshWorld();
     if (ev.type === "end") { es.close(); view.done(); busy = false; $("#send").disabled = false; }
   };
   es.onerror = () => {};
@@ -492,9 +703,11 @@ function botMessage() {
         let d;
         if (ev.ok && ev.gate) { d = el("div", "decision ok"); d.append(el("b", "", "✓ Allowed"), el("span", "", ` ${ev.scope} is in the signed token; limits passed`)); call.step.style.setProperty("--c", COLORS.ok); }
         else if (ev.ok) { d = el("div", "decision none"); d.append(el("b", "", "Ran"), el("span", "", " with the all-access token: no gate")); }
+        else if (ev.kind === "held_back") { d = el("div", "decision held"); d.append(el("b", "", "Held back"), el("span", "", " " + ev.reason)); call.step.style.setProperty("--c", COLORS.gate); }
         else if (ev.kind === "tool_error") { d = el("div", "decision none"); d.append(el("b", "", "Tool error"), el("span", "", " " + ev.reason)); }
         else { d = el("div", "decision bad"); d.append(el("b", "", "✕ Blocked · " + ev.kind.replaceAll("_", " ")), el("span", "", " " + ev.reason)); call.step.style.setProperty("--c", COLORS.bad); }
         call.card.appendChild(d);
+        if (ev.ok && ev.note) call.card.appendChild(el("div", "note-ok", ev.note));
         return;
       }
       if (ev.type === "tool_result") {
@@ -585,7 +798,7 @@ function diagnostics(tid) {
     d.appendChild(el("div", "note", "Every event this turn logged, secrets and full tokens removed. Purple rows are authorization: classifier, token server, enforcement point, each tool's own check. Also written to logs/agentent-<date>.jsonl."));
     const t = el("table"), t0 = recs.length ? recs[0].ts : 0;
     for (const r of recs) {
-      const tr = el("tr", (r.ok === false || /error|denied/.test(r.kind) || r.decision === "deny") ? "bad" : (AUTH.test(r.kind) ? "auth" : ""));
+      const tr = el("tr", (r.ok === false || /error|denied/.test(r.kind) || r.decision === "deny") ? "bad" : r.slow ? "slow" : (AUTH.test(r.kind) ? "auth" : ""));
       const rest = Object.entries(r).filter(([k]) => !["ts", "turn", "kind", "trace"].includes(k))
         .map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}`).join("  ");
       tr.append(el("td", "", `+${((r.ts - t0) * 1000).toFixed(0)}ms`), el("td", "k", r.kind), el("td", "", rest));

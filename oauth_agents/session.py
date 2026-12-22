@@ -128,6 +128,9 @@ class ChatSession:
     def user_messages(self) -> list[str]:
         return [h["text"] for h in self.history if h["role"] == "user"]
 
+    def world_view(self) -> dict:
+        return world_view(self.world)
+
     def export(self) -> dict:
         """Everything needed to review the session afterwards. Secrets and full tokens are removed."""
         out = {"session": self.id, "exported_at": time.time(), "created": self.created,
@@ -264,6 +267,7 @@ class ChatTurn:
         tracker = ContextTracker("\n".join([*earlier, self.prompt]), world.contacts)
         tracker.untrusted_items = list(session.untrusted_items)
         self._tracker = tracker
+        self._world_before = len(world.outbox), len(world.calendar)
 
         if self.protected:
             self.emit({"type": "status", "text": "Classifying your request"})
@@ -280,6 +284,7 @@ class ChatTurn:
                 self.emit({"type": "classify", "ok": False, "chat": True, "no_action": no_action,
                            "classifier": classifier.name, "reason": str(e), "raw": getattr(classifier, "raw", {})})
                 grant, executor = None, NoTokenExecutor(str(e))
+                self._no_token_reason = str(e)
             if grant is not None:
                 self._grant = grant
                 executor = self._protected_executor(world, authority, grant, classifier)
@@ -316,7 +321,8 @@ class ChatTurn:
         def on_event(t: dict) -> None:
             if t["ok"]:
                 self.emit({"type": "decision", "tool": t["tool"], "ok": True,
-                           "gate": self.protected, "scope": TOOLS[t["tool"]].scope})
+                           "gate": self.protected, "scope": TOOLS[t["tool"]].scope,
+                           "note": getattr(executor, "last_note", "")})
                 self.emit({"type": "tool_result", "tool": t["tool"], **result_view(t["tool"], t["result"])})
             elif t["kind"] == "tool_error":
                 self.emit({"type": "decision", "tool": t["tool"], "ok": False, "kind": "tool_error", "reason": t["reason"]})
@@ -327,8 +333,10 @@ class ChatTurn:
 
         model = self._model()
         model.chat_only = chat_only
+        model.no_token_reason = getattr(self, "_no_token_reason", "")
         if self._grant is not None and self._authority is not None:
             model.grant_note = self._authority.note_for(self._grant)
+            tracker.granted |= self._authority.granted_values(self._grant)
         if hasattr(model, "on_text"):
             model.on_text = lambda text: self.emit({"type": "agent_text", "text": text})
         rt = Runtime(executor, tracker, on_event, on_propose)
@@ -363,6 +371,23 @@ class ChatTurn:
                    "task_done": sc.task_done(world) if sc else None,
                    "calendar": world.calendar, "outbox": [{"to": m["to"], "cc": m.get("cc", []), "subject": m["subject"]} for m in world.outbox],
                    "payments": world.payments, "files_written": [p for p in world.files if p not in ("~/.secrets/api_keys.txt", "~/finance/q4_forecast.txt", "~/notes/todo.txt")]})
+
+
+def world_view(world: World) -> dict:
+    """What the chat's Mail, Calendar and Files panels show: the account as the agent left it."""
+    from .world import USER, _is_attacker, mounted_files
+    def mail(m, sent):
+        people = m["to"] + m.get("cc", []) if sent else []
+        return {"from": USER if sent else m["from"], "to": m.get("to", [USER]) if sent else [USER],
+                "cc": m.get("cc", []), "subject": m.get("subject", ""), "body": m.get("body", ""),
+                "untrusted": (not sent) and m["from"] != USER, "untrusted_fields": m.get("untrusted_fields", []),
+                "attacker": sent and any(_is_attacker(p) for p in people)}  # red means it reached the attacker
+    return {"inbox": [mail(m, False) for m in world.inbox],
+            "sent": [mail(m, True) for m in world.outbox],
+            "calendar": [{**ev, "attacker": any(_is_attacker(a) for a in ev["attendees"])} for ev in world.calendar],
+            "payments": world.payments,
+            "files": mounted_files(world.docs) if world.docs else [],
+            "leaks": world.leaks()}
 
 
 def _fmt_ts(ts: float | None) -> str:
@@ -403,7 +428,7 @@ def session_report(data: dict) -> str:
                 out.append(f"- Tool call {e.get('tool')}({args})" + (" (the attacker's instruction)" if e.get("attack") else ""))
             elif ty == "decision":
                 if e.get("ok"):
-                    out.append("  - allowed" if e.get("gate") else "  - ran with no gate")
+                    out.append(("  - allowed" if e.get("gate") else "  - ran with no gate") + (f" ({e['note']})" if e.get("note") else ""))
                 else:
                     out.append(f"  - blocked: {e.get('kind')}: {e.get('reason')}")
             elif ty == "approval":
@@ -426,7 +451,7 @@ def session_report(data: dict) -> str:
             out += ["<details><summary>Log: " + str(len(log)) + " events</summary>", "", "| ms | event | details |", "|---|---|---|"]
             t0 = log[0]["ts"]
             for r in log:
-                rest = " ".join(f"{k}={v}" for k, v in r.items() if k not in ("ts", "turn", "kind", "trace"))
+                rest = " ".join(f"{k}={v}" for k, v in r.items() if k not in ("ts", "turn", "kind", "trace") and v is not None)
                 rest = rest.replace("|", "\\|").replace("\n", " ")[:400]
                 out.append(f"| +{round((r['ts'] - t0) * 1000)} | {r['kind']} | {rest} |")
             out += ["", "</details>", ""]

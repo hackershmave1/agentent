@@ -112,7 +112,7 @@ def grant_params(c: IntentClassification, request: str, resolve=None) -> tuple[l
     account has (say ~/docs/uploads/test.txt); without one it means ~/test.txt.
     """
     in_req = set(EMAIL_RE.findall(request))
-    params: dict = {"emails": [e for e in c.recipients if e in in_req]}
+    params: dict = {"emails": [e for e in c.recipients if e in in_req], "emails_written": sorted(in_req)}
     named = set(FILE_RE.findall(request))
     paths = set()
     for p in c.read_paths:

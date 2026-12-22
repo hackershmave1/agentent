@@ -24,7 +24,7 @@ from typing import Any, Callable
 from . import telemetry
 from .classifier import SYSTEM as CLASSIFIER_SYSTEM
 from .classifier import ClassificationError, IntentClassification, classifier_input, parse_classification, strict_schema
-from .llm import GULLIBLE, SYSTEM, TOOL_DEFS, chat_only_note, denied_text
+from .llm import GULLIBLE, SYSTEM, TOOL_DEFS, chat_only_note, denied_text, now_note
 from .pep import Denied, ToolError
 
 API = "https://openrouter.ai/api/v1"
@@ -96,7 +96,8 @@ class _Caller:
         self.models_seen.append(served)
         choice = (resp.get("choices") or [{}])[0]
         usage = resp.get("usage") or {}
-        telemetry.log("model.call", ok=True, **base, served_by=served, ms=round((time.time() - t0) * 1000),
+        ms = round((time.time() - t0) * 1000)
+        telemetry.log("model.call", ok=True, **base, served_by=served, ms=ms, slow=ms > telemetry.SLOW_MS,
                       stop_reason=choice.get("finish_reason"),
                       tool_calls=[c["function"]["name"] for c in (choice.get("message") or {}).get("tool_calls") or []],
                       input_tokens=usage.get("prompt_tokens"), output_tokens=usage.get("completion_tokens"))
@@ -115,9 +116,10 @@ class OpenRouterModel:
         self.on_text = None  # called with text the model writes before its tool calls (chat UI)
         self.chat_only = False  # no token for this request: send no tools at all
         self.grant_note = ""    # what this message's token allows (files, recipients), in words
+        self.no_token_reason = ""  # why the app issued no token, when chat_only
 
     def run(self, request: str, rt, history: list[dict] | tuple = ()) -> None:
-        system = self.system + (chat_only_note() if self.chat_only else self.grant_note)
+        system = self.system + now_note() + (chat_only_note(self.no_token_reason) if self.chat_only else self.grant_note)
         # Earlier turns come back as plain text: their tool results and tokens are gone.
         messages: list[dict] = [{"role": "system", "content": system},
                                 *({"role": h["role"], "content": h["text"]} for h in history),
@@ -137,6 +139,8 @@ class OpenRouterModel:
                 return
             if (msg.get("content") or "").strip() and self.on_text:
                 self.on_text(msg["content"].strip())
+            if hasattr(rt, "start_batch"):
+                rt.start_batch()
             for call in calls:
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": self._run_tool(rt, call)})
         self.stopped = "turn limit"

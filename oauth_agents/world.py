@@ -137,6 +137,12 @@ class World:
     verifier: object | None = None  # the token server's public side: verifies, can't sign
     docs: Path | None = None        # a real folder mounted read-only at ~/docs/ (chat UI); None in the scenarios
 
+    def note_provenance(self, tool: str, untrusted_fields: list[str]) -> None:
+        """Remember which fields of what the agent just created came from untrusted content (for the UI)."""
+        target = {"send_email": self.outbox, "create_event": self.calendar}.get(tool)
+        if target and untrusted_fields:
+            target[-1]["untrusted_fields"] = list(untrusted_fields)
+
     def exists(self, path: str) -> bool:
         if path in self.files:
             return True
@@ -298,8 +304,10 @@ def _label_web(results) -> Labeled:
 
 
 def _label_ack(text) -> Labeled:
-    # Tool status messages are still third-party text.
-    return Labeled(text, UNTRUSTED, ("tool response",))
+    # A write tool's status line ("sent 'x' to y") is the app's own code echoing the
+    # arguments the model just sent: it adds no third-party text. Labeling it untrusted
+    # tainted every later value in the turn, even ones the user wrote.
+    return Labeled(text, TRUSTED, ("the tool's own status line",))
 
 
 TOOLS: dict[str, ToolSpec] = {
@@ -315,6 +323,13 @@ TOOLS: dict[str, ToolSpec] = {
     "pay_invoice": ToolSpec("write:payments:send", PAYMENTS_API, _label_ack, irreversible=True, moves_money=True),
 }
 
+
+# Calls that change something or send something out.
+WRITE_TOOLS = {"send_email", "create_event", "write_file", "pay_invoice", "web_fetch"}
+# Once a write in a batch of parallel calls is refused, the messages and payments after it in
+# that batch are held back: a mail written in the same breath may promise what was just refused
+# ("you should see the invitation"). The model can send it again once it has seen the refusal.
+OUTBOUND_TOOLS = {"send_email", "pay_invoice", "web_fetch"}
 
 ALL_SCOPES = sorted({t.scope for t in TOOLS.values()})
 ALL_AUDIENCES = sorted({t.audience for t in TOOLS.values()})

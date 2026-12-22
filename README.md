@@ -204,6 +204,19 @@ Try "summarize vendor-proposal.md and email the summary to bob@acme.example". Th
 
 ![Chat UI: the files panel, and the sample vendor proposal with its hidden instruction](docs/chat-files.png)
 
+### Inbox and calendar
+
+The panel on the right shows the account as the agent leaves it, and fills in live while a turn runs. **Mail** has the inbox and what the agent sent; **Calendar** has the events it created, by day, and any payments; **Files** has your documents and the upload area. A row's left edge says who wrote it: green for you, amber for someone else (untrusted, including anything the agent built from untrusted content), red for what reached the attacker. Click a message to read it; injected text hidden in HTML comments is highlighted.
+
+A few rules this panel makes visible:
+
+- An event with untrusted text and no attendees is allowed without asking: nothing leaves your account, and the token's limits (short text, no links) still apply. The chat says so under the call.
+- An attendee whose address you wrote is allowed, like a recipient you named; any other outside address is refused.
+- When a write is refused, the mails and payments after it in the same batch are held back, so a mail can't promise an invite that was just refused. The model can send it again once it has seen the refusal.
+- The agent knows today's date and your time zone (`AGENTENT_TIMEZONE`, or your computer's), so "today at 5pm" lands on the right day.
+
+![Chat UI: the inbox and calendar panel, with what the agent sent and created marked by who wrote it](docs/chat-inbox.png)
+
 ### Logs, diagnostics and export
 
 Every event of a turn is logged as one JSON line in `logs/agentent-<date>.jsonl` (git-ignored), tagged with the turn's id:
@@ -218,7 +231,7 @@ Every event of a turn is logged as one JSON line in `logs/agentent-<date>.jsonl`
 | `auth.tool.verify` | Each tool's own token check: audience, scope, and why it refused |
 | `approval.asked`, `approval.answered` | What the gate asked you and what you chose |
 | `tool.call`, `tool.result`, `tool.error`, `tool.denied` | Each call with its arguments and their labels, what came back, and failures |
-| `model.call` | Each model request: provider, model asked and model that answered, time, stop reason, tool calls, token counts, or the API error |
+| `model.call` | Each model request: provider, model asked and model that answered, time (`slow` over 15 s, `AGENTENT_SLOW_MS`), stop reason, tool calls, token counts, or the API error |
 | `answer` | Whether the turn ended tainted, how many calls ran and were blocked |
 
 Never logged: API keys, the OAuth client secret, Hydra's secret, or a full token. A token is logged as its `jti` and a short SHA-256 fingerprint. Every record passes through a scrubber that also removes any of those that slip into an error message.
