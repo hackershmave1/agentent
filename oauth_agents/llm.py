@@ -106,6 +106,7 @@ class ClaudeModel:
         self.max_turns = max_turns
         self.final_text = ""
         self.stopped = ""
+        self.on_text = None  # called with text the model writes before its tool calls (chat UI)
 
     def run(self, request: str, rt) -> None:
         messages: list[dict] = [{"role": "user", "content": request}]
@@ -126,6 +127,9 @@ class ClaudeModel:
                 self.final_text = " ".join(b.text for b in resp.content if b.type == "text").strip()
                 self.stopped = resp.stop_reason
                 return
+            said = " ".join(b.text for b in resp.content if b.type == "text").strip()
+            if said and self.on_text:
+                self.on_text(said)
             results = []
             for tu in tool_uses:  # all results go back in one user message
                 results.append(self._run_tool(rt, tu))

@@ -12,6 +12,18 @@
       "problemMatcher": []
     },
     {
+      "label": "agentent: chat UI (opens in your browser)",
+      "type": "shell",
+      "command": "uv run chat_ui.py",
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: chat UI via OpenRouter",
+      "type": "shell",
+      "command": "uv run chat_ui.py --agent openrouter --model ${input:orModel}",
+      "problemMatcher": []
+    },
+    {
       "label": "agentent: results table only",
       "type": "shell",
       "command": "uv run run_demo.py --quiet",

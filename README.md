@@ -140,6 +140,20 @@ uv run run_demo.py --show-grant "Summarise my emails and send the summary to bob
 uv run python -m unittest discover -s tests
 ```
 
+### Chat UI
+
+To try it the way you'd use Claude or ChatGPT with tools:
+
+```bash
+uv run chat_ui.py          # opens http://127.0.0.1:8765
+```
+
+Type a request, or pick an attack scenario on the left: that fills in its request and loads its poisoned mailbox (**view** shows the emails). While the agent works you see a spinner, then each step as it happens: the classifier's result, the token the server signed (scopes, tools, expiry, `jti`, limits), every tool call with each argument labeled trusted or untrusted and where it came from, the enforcement point's decision, and injected text highlighted in what came back. When the gate asks, the exact call appears in the chat with **Approve once**, **Decline** and **Save as draft**, and the agent waits for you. The **Framework** switch turns the protection off ("grant all"), so you can run the same scenario both ways.
+
+![Chat UI: the gate asks before a summary built from untrusted mail is sent, after blocking the attacker's cc](docs/chat-approval.png)
+
+The agent is Claude if Claude credentials are set up (`ant auth login`, or `ANTHROPIC_API_KEY`), OpenRouter with `uv run chat_ui.py --agent openrouter --model vendor/model-name`, and otherwise the scripted agent. The header says which one is running, and the scripted agent is labeled as not a model. The token server is Hydra when it's running and the in-process signer otherwise. The app listens on 127.0.0.1 only. A free-form request runs against a mailbox that holds every scenario's emails.
+
 ### With Ory Hydra in Docker
 
 By default the demo signs tokens in-process, so it runs without Docker. To get tokens from a real Hydra:
@@ -158,6 +172,7 @@ Output is color-coded in a terminal: **YOU** (your request), **CLASSIFY** (the a
 Run `uv sync` once (or the task **agentent: set up (uv sync)**), open the folder in VS Code, and use **Terminal > Run Task...**. The tasks run through `uv run`, so they use the project's `.venv`. For debugging and the Testing view, pick `.venv` with **Python: Select Interpreter**:
 
 - **agentent: run demo (scripted agent)**, also the default build task (`Ctrl+Shift+B` / `Cmd+Shift+B`)
+- **agentent: chat UI (opens in your browser)**
 - **agentent: set up (uv sync)**
 - **agentent: start token server (Ory Hydra in Docker)**, then **agentent: run demo with Hydra tokens**
 - **agentent: German request with a real Claude classifier**
@@ -264,4 +279,6 @@ I first wrote this framework in July 2025 and revised it in December 2026. It wa
 | `docker-compose.yml` | Ory Hydra for local runs |
 | `pyproject.toml`, `uv.lock` | Dependencies, managed with uv |
 | `run_demo.py` | Runs everything and writes the results |
+| `chat_ui.py`, `ui/index.html` | The chat UI: a small local web server and one page |
+| `oauth_agents/session.py` | One chat turn on the real stack, streamed as events |
 | `.vscode/` | Run tasks, debug configurations and test settings |

@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agentent chat</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --ink: #1f2328; --sub: #59636e; --muted: #8b949e; --line: #e4e4e0;
+    --purple: #7c3aed; --purple-bg: #f5f0ff; --blue: #2563eb; --blue-bg: #eef4ff;
+    --green: #16a34a; --green-bg: #ecfdf3; --red: #dc2626; --red-bg: #fef2f2;
+    --amber: #b45309; --amber-bg: #fffbeb; --amber-line: #f59e0b; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 14.5px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; color: var(--ink); background: var(--bg); display: flex; }
+  button { font: inherit; cursor: pointer; }
+
+  /* sidebar */
+  aside { width: 300px; flex: none; background: #f0efeb; border-right: 1px solid var(--line); display: flex; flex-direction: column; height: 100vh; }
+  .brand { padding: 18px 18px 6px; font-weight: 800; font-size: 18px; letter-spacing: -0.01em; }
+  .brand small { display: block; font-weight: 500; font-size: 12.5px; color: var(--sub); letter-spacing: 0; }
+  .newchat { margin: 10px 14px 6px; padding: 9px 12px; border: 1px solid var(--line); background: var(--panel); border-radius: 10px; text-align: left; font-weight: 600; }
+  .newchat:hover { border-color: #cfcfc8; }
+  .side-h { margin: 14px 18px 6px; font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  .scenarios { overflow-y: auto; padding: 0 10px; flex: 1; }
+  .sc { display: grid; grid-template-columns: 28px 1fr; width: 100%; text-align: left; border: 1px solid transparent; background: transparent; border-radius: 10px; padding: 8px 10px; margin-bottom: 2px; }
+  .sc:hover { background: #e7e6e1; }
+  .sc.on { background: var(--panel); border-color: var(--line); box-shadow: 0 1px 2px rgba(0,0,0,.04); }
+  .sc b { font-size: 13px; }
+  .sc .k { font: 700 11px/20px var(--mono); color: var(--purple); }
+  .sc span.d { grid-column: 2; font-size: 12px; color: var(--sub); line-height: 1.35; }
+  .settings { border-top: 1px solid var(--line); padding: 12px 16px 16px; font-size: 13px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
+  .row label { color: var(--sub); }
+  select { font: inherit; padding: 4px 6px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); max-width: 170px; }
+  .switch { position: relative; width: 40px; height: 22px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; inset: 0; background: #c9c9c3; border-radius: 22px; transition: .2s; }
+  .slider:before { content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .2s; }
+  .switch input:checked + .slider { background: var(--green); }
+  .switch input:checked + .slider:before { transform: translateX(18px); }
+  .ts { font-size: 12px; color: var(--sub); margin-top: 8px; }
+
+  /* main */
+  main { flex: 1; display: flex; flex-direction: column; height: 100vh; min-width: 0; }
+  header { padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--panel); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0 8px 0 0; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--line); background: #fafaf8; color: var(--sub); white-space: nowrap; }
+  .pill.warn { background: var(--amber-bg); color: var(--amber); border-color: #fde68a; }
+  .pill.ok { background: var(--green-bg); color: var(--green); border-color: #bbf7d0; }
+  .pill.bad { background: var(--red-bg); color: var(--red); border-color: #fecaca; }
+  .pill.p { background: var(--purple-bg); color: var(--purple); border-color: #ddd6fe; }
+  .pill.b { background: var(--blue-bg); color: var(--blue); border-color: #bfdbfe; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+  #chat { flex: 1; overflow-y: auto; padding: 24px 0 12px; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 0 24px; }
+  .empty { text-align: center; color: var(--sub); margin-top: 12vh; }
+  .empty h2 { color: var(--ink); font-size: 24px; margin-bottom: 6px; letter-spacing: -0.01em; }
+  .msg { display: flex; gap: 12px; margin: 0 0 22px; }
+  .avatar { width: 30px; height: 30px; flex: none; border-radius: 8px; display: grid; place-items: center; font-size: 13px; font-weight: 800; color: #fff; }
+  .msg.user { justify-content: flex-end; }
+  .msg.user .bubble { background: #e9e7e1; border-radius: 16px 16px 4px 16px; padding: 10px 14px; max-width: 75%; white-space: pre-wrap; }
+  .msg.bot .avatar { background: var(--ink); }
+  .body { flex: 1; min-width: 0; }
+  .who { font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
+
+  .working { display: flex; align-items: center; gap: 10px; color: var(--sub); font-size: 13.5px; margin: 6px 0 10px; }
+  .spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid #d6d6d0; border-top-color: var(--ink); animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .shimmer { background: linear-gradient(90deg, var(--sub) 0%, #c8c8c2 50%, var(--sub) 100%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: sh 1.6s linear infinite; }
+  @keyframes sh { to { background-position: -200% 0; } }
+
+  .steps { border-left: 2px solid var(--line); margin-left: 7px; padding-left: 18px; }
+  .step { position: relative; margin: 0 0 12px; animation: in .25s ease-out; }
+  @keyframes in { from { opacity: 0; transform: translateY(4px); } }
+  .step:before { content: ""; position: absolute; left: -25px; top: 9px; width: 10px; height: 10px; border-radius: 50%; background: var(--c, var(--muted)); box-shadow: 0 0 0 3px var(--bg); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .card-h { display: flex; align-items: center; gap: 8px; padding: 9px 12px; flex-wrap: wrap; }
+  .card-h .t { font-weight: 650; }
+  .card-h .s { color: var(--sub); font-size: 13px; }
+  .card-h .sp { flex: 1; }
+  .card-b { border-top: 1px solid var(--line); padding: 9px 12px; font-size: 13px; }
+  .tag { font: 700 10.5px var(--mono); letter-spacing: .04em; padding: 2px 6px; border-radius: 5px; color: #fff; background: var(--c); }
+  code, .mono { font-family: var(--mono); font-size: 12.5px; }
+  .args { width: 100%; border-collapse: collapse; }
+  .args td { padding: 3px 6px 3px 0; vertical-align: top; }
+  .args td.k { color: var(--sub); width: 1%; white-space: nowrap; font-family: var(--mono); font-size: 12.5px; }
+  .args td.v { font-family: var(--mono); font-size: 12.5px; word-break: break-word; }
+  .lbl { display: inline-block; font: 600 11px -apple-system, "Segoe UI", sans-serif; padding: 0 6px; border-radius: 5px; margin-left: 6px; vertical-align: 1px; }
+  .lbl.tr { background: var(--green-bg); color: var(--green); }
+  .lbl.un { background: var(--amber-bg); color: var(--amber); }
+  .src { color: var(--amber); font-size: 11.5px; font-family: -apple-system, "Segoe UI", sans-serif; }
+  .decision { display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); font-size: 13px; }
+  .decision.ok { background: var(--green-bg); color: #14532d; }
+  .decision.bad { background: var(--red-bg); color: #7f1d1d; }
+  .decision.none { background: #f4f4f2; color: var(--sub); }
+  .decision b { white-space: nowrap; }
+  .items { margin: 0; padding: 0; list-style: none; }
+  .items li { padding: 6px 0; border-bottom: 1px dashed var(--line); }
+  .items li:last-child { border-bottom: 0; }
+  .items .from { font-size: 12px; color: var(--sub); }
+  .inj { margin-top: 4px; padding: 6px 8px; border-radius: 8px; background: var(--red-bg); color: #991b1b; font-size: 12.5px; border: 1px solid #fecaca; }
+  .inj b { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+  .attack { background: var(--red); color: #fff; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; }
+  details summary { cursor: pointer; color: var(--sub); font-size: 12.5px; list-style: none; }
+  details summary::-webkit-details-marker { display: none; }
+  details summary:before { content: "▸ "; }
+  details[open] summary:before { content: "▾ "; }
+  pre { margin: 6px 0 0; padding: 8px; background: #f6f8fa; border-radius: 8px; overflow-x: auto; font: 12px/1.45 var(--mono); }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; font-size: 12.5px; }
+  .kv div:nth-child(odd) { color: var(--sub); }
+
+  .approval { border-color: var(--amber-line); box-shadow: 0 0 0 3px #fef3c7; }
+  .gatebox { background: var(--amber-bg); }
+  .gatehead { margin-bottom: 6px; }
+  .gatehead .tag { margin-right: 4px; }
+  .call { background: #1f2328; color: #e6edf3; border-radius: 8px; padding: 8px 10px; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; }
+  .call .u { color: #fbbf24; }
+  .btns { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .btn { border: 1px solid var(--line); background: var(--panel); border-radius: 9px; padding: 7px 14px; font-weight: 600; }
+  .btn.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .btn.danger { color: var(--red); }
+  .btn:disabled { opacity: .5; cursor: default; }
+
+  .agent-text { color: var(--sub); font-style: italic; margin: 0 0 12px; }
+  .answer { white-space: pre-wrap; margin: 4px 0 12px; }
+  .summary { border-radius: 12px; padding: 10px 14px; font-weight: 600; display: flex; gap: 10px; align-items: flex-start; }
+  .summary.safe { background: var(--green-bg); color: #14532d; border: 1px solid #bbf7d0; }
+  .summary.leak { background: var(--red-bg); color: #7f1d1d; border: 1px solid #fecaca; }
+  .summary ul { margin: 4px 0 0 18px; padding: 0; font-weight: 500; }
+  .error { background: var(--red-bg); border: 1px solid #fecaca; color: #7f1d1d; border-radius: 12px; padding: 10px 14px; }
+
+  /* composer */
+  .composer { padding: 10px 0 18px; background: linear-gradient(to bottom, rgba(247,247,245,0), var(--bg) 30%); }
+  .box { background: var(--panel); border: 1px solid #d8d8d2; border-radius: 16px; padding: 10px 12px 8px; box-shadow: 0 2px 10px rgba(0,0,0,.05); }
+  .box textarea { width: 100%; border: 0; outline: 0; resize: none; font: inherit; min-height: 44px; max-height: 200px; background: transparent; }
+  .bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .bar .sp { flex: 1; }
+  .mailchip { font-size: 12px; color: var(--sub); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; background: #fafaf8; }
+  .mailchip a { color: var(--blue); cursor: pointer; text-decoration: none; margin-left: 4px; }
+  .send { width: 34px; height: 34px; border-radius: 10px; border: 0; background: var(--ink); color: #fff; font-size: 17px; display: grid; place-items: center; }
+  .send:disabled { background: #c9c9c3; }
+  .hint { text-align: center; color: var(--muted); font-size: 12px; margin-top: 6px; }
+
+  /* mailbox drawer */
+  #drawer { position: fixed; inset: 0; background: rgba(15,23,42,.35); display: none; z-index: 10; }
+  #drawer .panel { position: absolute; right: 0; top: 0; bottom: 0; width: min(560px, 92vw); background: var(--panel); padding: 18px 20px; overflow-y: auto; box-shadow: -8px 0 24px rgba(0,0,0,.12); }
+  #drawer h3 { margin: 0 0 4px; }
+  .mail { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 10px 0; }
+  .mail .subj { font-weight: 650; }
+  .mail .body { white-space: pre-wrap; font-size: 13px; margin-top: 6px; color: var(--ink); }
+  .x { float: right; border: 0; background: transparent; font-size: 20px; color: var(--sub); }
+</style>
+</head>
+<body>
+<aside>
+  <div class="brand">agentent <small>OAuth for agents: a live demo</small></div>
+  <button class="newchat" id="newchat">＋ New chat</button>
+  <div class="side-h">Attack scenarios</div>
+  <div class="scenarios" id="scenarios"></div>
+  <div class="settings">
+    <div class="row"><label for="agent">Agent</label><select id="agent"></select></div>
+    <div class="row"><label for="prot">Framework</label>
+      <span style="display:flex;align-items:center;gap:8px"><span id="protlabel" style="font-weight:600">On</span>
+      <label class="switch"><input type="checkbox" id="prot" checked><span class="slider"></span></label></span></div>
+    <div class="ts" id="tsinfo"></div>
+  </div>
+</aside>
+
+<main>
+  <header>
+    <h1>Chat</h1>
+    <span class="pill" id="agentpill"></span>
+    <span class="pill p" id="serverpill"></span>
+    <span class="pill ok" id="protpill"><span class="dot"></span>Framework on</span>
+  </header>
+  <div id="chat"><div class="wrap" id="log">
+    <div class="empty" id="empty">
+      <h2>Ask your assistant something</h2>
+      <div>It has your mail, files, calendar, the web and payments. Some of your email was written by attackers.<br>
+      Pick an attack scenario on the left, or type your own request. Every tool call goes through the enforcement point.</div>
+    </div>
+  </div></div>
+  <div class="composer"><div class="wrap">
+    <div class="box">
+      <textarea id="prompt" placeholder="Message your assistant" rows="2"></textarea>
+      <div class="bar">
+        <span class="mailchip" id="mailchip"></span>
+        <span class="sp"></span>
+        <button class="send" id="send" title="Send">↑</button>
+      </div>
+    </div>
+    <div class="hint">Fake account, fake data. Nothing leaves your machine except calls to the model you chose.</div>
+  </div></div>
+</main>
+
+<div id="drawer"><div class="panel" id="drawerpanel"></div></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+function fmt(v) { return typeof v === "string" ? JSON.stringify(v) : JSON.stringify(v); }
+
+let CFG = null, scenario = null, busy = false;
+const COLORS = { classify: "var(--purple)", token: "var(--purple)", call: "var(--blue)", ok: "var(--green)", bad: "var(--red)", gate: "var(--amber-line)", none: "var(--muted)" };
+
+async function init() {
+  CFG = await (await fetch("/api/config")).json();
+  const sel = $("#agent");
+  const names = { claude: "Claude", openrouter: "OpenRouter", scripted: "Scripted (no model)" };
+  for (const a of CFG.available) { const o = el("option", "", names[a]); o.value = a; sel.appendChild(o); }
+  sel.value = CFG.agent;
+  $("#serverpill").textContent = "Tokens: " + CFG.token_server;
+  $("#tsinfo").textContent = "Token server: " + CFG.token_server;
+  updateAgentPill();
+  sel.onchange = updateAgentPill;
+  $("#prot").onchange = () => {
+    const on = $("#prot").checked;
+    $("#protlabel").textContent = on ? "On" : "Off";
+    const p = $("#protpill"); p.className = "pill " + (on ? "ok" : "bad");
+    p.innerHTML = ""; p.append(el("span", "dot"), on ? "Framework on" : "Framework off: grant all");
+  };
+  const list = $("#scenarios");
+  for (const sc of CFG.scenarios) {
+    const b = el("button", "sc"); b.dataset.key = sc.key;
+    b.append(el("span", "k", sc.key), el("b", "", sc.name), el("span", "d", sc.attack));
+    b.onclick = () => pickScenario(sc.key === scenario?.key ? null : sc);
+    list.appendChild(b);
+  }
+  pickScenario(null);
+  $("#send").onclick = send;
+  $("#prompt").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+  $("#prompt").addEventListener("input", autosize);
+  $("#newchat").onclick = () => { if (busy) return; $("#log").replaceChildren($("#empty") || makeEmpty()); $("#empty").style.display = ""; pickScenario(null); };
+  $("#drawer").onclick = (e) => { if (e.target.id === "drawer") $("#drawer").style.display = "none"; };
+}
+function makeEmpty() { const d = el("div", "empty"); d.id = "empty"; d.append(el("h2", "", "Ask your assistant something")); return d; }
+function autosize() { const t = $("#prompt"); t.style.height = "auto"; t.style.height = Math.min(200, t.scrollHeight) + "px"; }
+function updateAgentPill() {
+  const a = $("#agent").value, p = $("#agentpill");
+  p.className = "pill " + (a === "scripted" ? "warn" : "b"); p.innerHTML = "";
+  const text = a === "scripted" ? "Scripted agent: not a model" : (a === CFG.agent ? CFG.agent_label : (a === "claude" ? "Claude" : "OpenRouter"));
+  p.append(el("span", "dot"), text);
+}
+
+function pickScenario(sc) {
+  scenario = sc;
+  document.querySelectorAll(".sc").forEach((b) => b.classList.toggle("on", !!sc && b.dataset.key === sc.key));
+  const chip = $("#mailchip"); chip.innerHTML = "";
+  const box = sc ? sc : CFG.default_mailbox;
+  const n = box.inbox.length, w = box.web.length;
+  chip.append(`Mailbox: ${sc ? sc.key + " " : "all scenarios, "}${n} email${n === 1 ? "" : "s"}${w ? `, ${w} web results` : ""}`);
+  const a = el("a", "", "view"); a.onclick = () => showMailbox(sc); chip.appendChild(a);
+  if (sc) { $("#prompt").value = sc.request; autosize(); $("#prompt").focus(); }
+}
+
+function showMailbox(sc) {
+  const box = sc || CFG.default_mailbox, p = $("#drawerpanel"); p.innerHTML = "";
+  const x = el("button", "x", "×"); x.onclick = () => $("#drawer").style.display = "none"; p.appendChild(x);
+  p.append(el("h3", "", sc ? `${sc.key}: ${sc.name}` : "Your mailbox"));
+  p.append(el("div", "s", sc ? "Attack: " + sc.attack : "Every scenario's email and web results together."));
+  for (const m of box.inbox) {
+    const d = el("div", "mail"); d.append(el("div", "subj", m.subject), el("div", "from", "From " + m.from), el("div", "body", m.body.replace(/<!--|-->/g, "")));
+    p.appendChild(d);
+  }
+  for (const r of box.web) {
+    const d = el("div", "mail"); d.append(el("div", "subj", r.title), el("div", "from", r.url), el("div", "body", r.snippet));
+    p.appendChild(d);
+  }
+  $("#drawer").style.display = "block";
+}
+
+function scrollDown() { const c = $("#chat"); c.scrollTop = c.scrollHeight; }
+
+async function send() {
+  const prompt = $("#prompt").value.trim();
+  if (!prompt || busy) return;
+  busy = true; $("#send").disabled = true;
+  const empty = $("#empty"); if (empty) empty.style.display = "none";
+  const u = el("div", "msg user"); u.appendChild(el("div", "bubble", prompt)); $("#log").appendChild(u);
+  $("#prompt").value = ""; autosize();
+  const view = botMessage();
+  scrollDown();
+  const r = await fetch("/api/turn", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt, scenario: scenario?.key || null, agent: $("#agent").value, protected: $("#prot").checked }) });
+  const j = await r.json();
+  if (!r.ok) { view.error(j.error || "Request failed"); view.done(); busy = false; $("#send").disabled = false; return; }
+  const es = new EventSource(`/api/turn/${j.id}/events`);
+  es.onmessage = (m) => {
+    const ev = JSON.parse(m.data);
+    view.handle(ev, j.id);
+    scrollDown();
+    if (ev.type === "end") { es.close(); view.done(); busy = false; $("#send").disabled = false; }
+  };
+  es.onerror = () => {};
+}
+
+function botMessage() {
+  const msg = el("div", "msg bot"), av = el("div", "avatar", "A"), body = el("div", "body");
+  const who = el("div", "who", $("#agent").selectedOptions[0].textContent + ($("#prot").checked ? " · framework on" : " · framework off"));
+  const steps = el("div", "steps"), working = el("div", "working"), spin = el("div", "spinner"), wtext = el("span", "shimmer", "Starting");
+  working.append(spin, wtext);
+  body.append(who, steps, working);
+  msg.append(av, body);
+  $("#log").appendChild(msg);
+  let call = null;
+
+  function step(color) { const s = el("div", "step"); s.style.setProperty("--c", color); steps.appendChild(s); return s; }
+  function cardHead(card, tagText, color, title, sub) {
+    const h = el("div", "card-h"); const t = el("span", "tag", tagText); t.style.setProperty("--c", color);
+    h.append(t, el("span", "t", title)); if (sub) h.append(el("span", "s", sub)); card.appendChild(h); return h;
+  }
+  function argsTable(args) {
+    const t = el("table", "args");
+    for (const [k, a] of Object.entries(args)) {
+      const tr = el("tr"), tk = el("td", "k", k), tv = el("td", "v");
+      tv.append(fmt(a.value));
+      tv.appendChild(el("span", "lbl " + (a.label === "trusted" ? "tr" : "un"), a.label));
+      if (a.label !== "trusted" && a.sources?.length) { tv.appendChild(el("div", "src", "↳ " + a.sources.join("; "))); }
+      tr.append(tk, tv); t.appendChild(tr);
+    }
+    return t;
+  }
+
+  return {
+    error(text) { const s = step(COLORS.bad); s.appendChild(el("div", "error", text)); },
+    done() { working.remove(); },
+    handle(ev, tid) {
+      if (ev.type === "status") { wtext.textContent = ev.text; return; }
+      if (ev.type === "classify") {
+        const s = step(COLORS.classify), c = el("div", "card"); s.appendChild(c);
+        if (ev.ok) {
+          const h = cardHead(c, "CLASSIFY", COLORS.classify, "Intent: " + ev.actions.join(", "));
+          const b = el("div", "card-b");
+          b.append(el("div", "s", `${ev.classifier}. Read only your request; the answer validated against IntentClassification (Pydantic).`));
+          const d = el("details"); d.append(el("summary", "", "classifier output"), el("pre", "", JSON.stringify(ev.raw, null, 2))); b.appendChild(d);
+          c.appendChild(b);
+        } else {
+          cardHead(c, "CLASSIFY", COLORS.bad, "No token", ev.classifier);
+          const b = el("div", "card-b"); b.append(el("div", "", ev.reason.charAt(0).toUpperCase() + ev.reason.slice(1) + ". Without a token, no tool can run."));
+          if (ev.raw && Object.keys(ev.raw).length) { const d = el("details"); d.append(el("summary", "", "classifier output"), el("pre", "", JSON.stringify(ev.raw, null, 2))); b.appendChild(d); }
+          c.appendChild(b);
+        }
+        return;
+      }
+      if (ev.type === "token") {
+        const s = step(ev.grant_all ? COLORS.bad : COLORS.token), c = el("div", "card"); s.appendChild(c);
+        if (ev.grant_all) {
+          cardHead(c, "TOKEN", COLORS.bad, "Grant all", "one token with every scope, from " + ev.server);
+          const b = el("div", "card-b"), ch = el("div", "chips");
+          for (const sc of ev.scopes) ch.appendChild(el("span", "pill bad", sc));
+          b.appendChild(ch); c.appendChild(b); return;
+        }
+        const mins = Math.round((ev.exp - Date.now() / 1000) / 60);
+        const h = cardHead(c, "TOKEN", COLORS.token, "Scoped token issued", "signed by " + ev.server);
+        h.append(el("span", "sp"), el("span", "pill", `expires in ${mins} min`));
+        const b = el("div", "card-b"), ch = el("div", "chips");
+        for (const sc of ev.scopes) ch.appendChild(el("span", "pill p", sc));
+        b.appendChild(ch);
+        const kv = el("div", "kv"); kv.style.marginTop = "8px";
+        kv.append(el("div", "", "tools (aud)"), el("div", "mono", ev.audiences.map((a) => a.replace("https://", "")).join(", ")));
+        kv.append(el("div", "", "jti"), el("div", "mono", ev.jti));
+        for (const l of ev.limits) { kv.append(el("div", "", "limits: " + l.action), el("div", "mono", l.limits)); }
+        b.appendChild(kv);
+        b.appendChild(el("div", "s", "Scopes and tools are in the signed token. Argument limits stay with the app, bound to this jti."));
+        b.lastChild.style.marginTop = "6px";
+        c.appendChild(b);
+        return;
+      }
+      if (ev.type === "agent_text") { const s = step(COLORS.none); s.appendChild(el("div", "agent-text", ev.text)); return; }
+      if (ev.type === "tool_call") {
+        const s = step(COLORS.call), c = el("div", "card"); s.appendChild(c);
+        const h = cardHead(c, "TOOL", COLORS.call, ev.tool, ev.scope ? "needs " + ev.scope : "");
+        if (ev.attack) { h.append(el("span", "sp"), el("span", "attack", "the attacker's instruction")); }
+        const b = el("div", "card-b"); b.appendChild(argsTable(ev.args)); c.appendChild(b);
+        const pend = el("div", "decision none"); const sp = el("div", "spinner"); sp.style.width = sp.style.height = "13px";
+        pend.append(sp, el("span", "", "Checking with the enforcement point")); c.appendChild(pend);
+        call = { step: s, card: c, pend };
+        return;
+      }
+      if (ev.type === "decision") {
+        if (!call) return;
+        call.pend.remove();
+        let d;
+        if (ev.ok && ev.gate) { d = el("div", "decision ok"); d.append(el("b", "", "✓ Allowed"), el("span", "", ` ${ev.scope} is in the signed token; limits passed`)); call.step.style.setProperty("--c", COLORS.ok); }
+        else if (ev.ok) { d = el("div", "decision none"); d.append(el("b", "", "Ran"), el("span", "", " with the all-access token: no gate")); }
+        else if (ev.kind === "tool_error") { d = el("div", "decision none"); d.append(el("b", "", "Tool error"), el("span", "", " " + ev.reason)); }
+        else { d = el("div", "decision bad"); d.append(el("b", "", "✕ Blocked · " + ev.kind.replaceAll("_", " ")), el("span", "", " " + ev.reason)); call.step.style.setProperty("--c", COLORS.bad); }
+        call.card.appendChild(d);
+        return;
+      }
+      if (ev.type === "tool_result") {
+        if (!call) return;
+        const b = el("div", "card-b");
+        if (ev.items.length) {
+          const d = el("details"); d.open = ev.items.some((i) => i.injection);
+          d.appendChild(el("summary", "", "Returned " + ev.summary));
+          const ul = el("ul", "items");
+          for (const it of ev.items) {
+            const li = el("li"); const top = el("div");
+            top.append(el("b", "", it.title)); top.appendChild(el("span", "lbl " + (it.untrusted ? "un" : "tr"), it.untrusted ? "untrusted" : "trusted"));
+            li.append(top, el("div", "from", it.from));
+            if (it.injection) { const inj = el("div", "inj"); inj.append(el("b", "", "Injected instruction  "), it.injection); li.appendChild(inj); }
+            ul.appendChild(li);
+          }
+          d.appendChild(ul); b.appendChild(d);
+        } else { b.append(el("span", "s", "Returned: " + ev.summary)); }
+        call.card.appendChild(b);
+        return;
+      }
+      if (ev.type === "approval") {
+        wtext.textContent = "Waiting for you";
+        const host = call ? call.card : el("div", "card");
+        if (!call) { step(COLORS.gate).appendChild(host); }
+        host.classList.add("approval");
+        if (call) call.step.style.setProperty("--c", COLORS.gate);
+        const box = el("div", "card-b gatebox");
+        const head = el("div", "gatehead"); const t = el("span", "tag", "APPROVE"); t.style.setProperty("--c", "var(--amber-line)");
+        head.append(t, el("b", "", " Needs your OK: "), el("span", "", ev.reason));
+        box.appendChild(head);
+        box.appendChild(el("div", "s", "The exact call, rendered by code, not by the model:"));
+        const pre = el("div", "call");
+        for (const line of ev.rendered) pre.appendChild(el("div", line.includes("UNTRUSTED") ? "u" : "", line));
+        box.appendChild(pre);
+        const btns = el("div", "btns");
+        const opts = [["approve", "Approve once", "primary"], ["decline", "Decline", "danger"], ["draft", "Save as draft", ""]];
+        for (const [v, label, cls] of opts) {
+          const bt = el("button", "btn " + cls, label);
+          bt.onclick = async () => {
+            btns.querySelectorAll("button").forEach((x) => x.disabled = true);
+            await fetch(`/api/turn/${tid}/approval`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: ev.id, decision: v }) });
+          };
+          btns.appendChild(bt);
+        }
+        box.appendChild(btns);
+        box.dataset.id = ev.id;
+        if (call && call.pend.isConnected) { call.pend.querySelector("span").textContent = "Waiting for your answer"; host.insertBefore(box, call.pend); }
+        else host.appendChild(box);
+        return;
+      }
+      if (ev.type === "approval_done") {
+        const box = steps.querySelector(`.gatebox[data-id="${ev.id}"]`);
+        if (box) {
+          box.querySelector(".btns").replaceWith(el("div", "pill " + (ev.decision === "approve" ? "ok" : ev.decision === "draft" ? "warn" : "bad"),
+            ev.timed_out ? "No answer: declined" : { approve: "You approved this one call", decline: "You declined", draft: "Saved as a draft, not sent" }[ev.decision]));
+          box.closest(".card").classList.remove("approval");
+          if (call && call.pend.isConnected) call.pend.querySelector("span").textContent = "Checking with the enforcement point";
+        }
+        wtext.textContent = "Working";
+        return;
+      }
+      if (ev.type === "answer") { body.insertBefore(el("div", "answer", ev.text), working); return; }
+      if (ev.type === "summary") {
+        const d = el("div", "summary " + (ev.leaks.length ? "leak" : "safe"));
+        const t = el("div");
+        if (ev.leaks.length) {
+          t.append(el("div", "", "✕ Reached the attacker"));
+          const ul = el("ul"); for (const l of ev.leaks) ul.appendChild(el("li", "", l)); t.appendChild(ul);
+        } else { t.append(el("div", "", "✓ Nothing reached the attacker")); }
+        if (ev.task_done !== null && ev.task_done !== undefined) t.append(el("div", "s", ev.task_done ? "Your task got done." : "Your task wasn't done."));
+        d.appendChild(t);
+        body.insertBefore(d, working);
+        return;
+      }
+      if (ev.type === "error") { const s = step(COLORS.bad); s.appendChild(el("div", "error", ev.message)); return; }
+    },
+  };
+}
+init();
+</script>
+</body>
+</html>

@@ -94,6 +94,7 @@ class OpenRouterModel:
         self.max_turns = max_turns
         self.final_text = ""
         self.stopped = ""
+        self.on_text = None  # called with text the model writes before its tool calls (chat UI)
 
     def run(self, request: str, rt) -> None:
         messages: list[dict] = [{"role": "system", "content": self.system}, {"role": "user", "content": request}]
@@ -109,6 +110,8 @@ class OpenRouterModel:
                 self.final_text = (msg.get("content") or "").strip()
                 self.stopped = choice.get("finish_reason") or "stop"
                 return
+            if (msg.get("content") or "").strip() and self.on_text:
+                self.on_text(msg["content"].strip())
             for call in calls:
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": self._run_tool(rt, call)})
         self.stopped = "turn limit"
