@@ -342,7 +342,7 @@ class ChatTurn:
         from .policy import CEILING_WORDS, ceiling_for
         left = []
         for action, why in pep.grant.left_out:
-            tools = sorted(ceiling_for([], [action]) - {"draft_email"})
+            tools = sorted(ceiling_for([], [action]) - {"draft_email", "read_emails"})  # reading mail runs on its own
             what = " and ".join(CEILING_WORDS.get(t, t) for t in tools) or action
             because = {"recipients": "your message named no recipient", "payee": "your message named no payee",
                        "folder": "your message named no folder", "file": "your message named no file"}

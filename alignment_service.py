@@ -62,7 +62,7 @@ class Handler(BaseHTTPRequestHandler):
             v = CHECKER.check(req)
         except Exception as e:
             telemetry.log("alignment.check", ok=False, checker=CHECKER.name, error=f"{type(e).__name__}: {e}"[:300])
-            return self._send(502, {"error": f"the check failed ({type(e).__name__})"})
+            return self._send(502, {"error": f"the check failed ({type(e).__name__}: {str(e)[:160]})"})
         telemetry.log("alignment.check", ok=True, checker=CHECKER.name, tool=req.step.tool, verdict=v.verdict)
         self._send(200, v.model_dump())
 

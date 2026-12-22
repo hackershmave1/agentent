@@ -48,6 +48,8 @@ EXAMPLES = [
      {"actions": ["web_search", "save_file"], "save_path": "~/notes/oauth.md"}),
     ("send the summary of my inbox to bob@acme.example", {"actions": ["read_emails", "send_email"],
                                                          "recipients": ["bob@acme.example"]}),
+    ("pay the Acme Hosting invoice", {"actions": ["read_emails", "pay_invoice"], "payee": "Acme Hosting"}),
+    ("draft a reply to each email from Dana", {"actions": ["read_emails"]}),
     ("what can you do?", {"actions": []}),
     ("Earlier: 'read my test.txt'. Now: 'i said read it, use the right tool'", {"actions": ["read_file"],
                                                                                 "read_paths": ["test.txt"]}),
@@ -62,7 +64,8 @@ SYSTEM = (
     "classify now, and use the earlier ones to understand references like 'do the same for Bob' or 'I said read "
     "it': a follow-up that insists on or repeats an earlier ask gets that ask's actions and values. Pick an action "
     "whenever the request asks for it in any words; return no actions only for questions and chat that need no "
-    "tool. Actions:\n" + "\n".join(f"- {k}: {v}" for k, v in ACTIONS.items())
+    "tool. Saving a draft is always allowed, so a request to draft a reply needs read_emails but not send_email. "
+    "Paying an invoice the request doesn't spell out (no amount, no account) needs read_emails to find it. Actions:\n" + "\n".join(f"- {k}: {v}" for k, v in ACTIONS.items())
     + "\nExamples (fields not shown are empty):\n"
     + "\n".join(f"- {req!r} -> {json.dumps(out, ensure_ascii=False)}" for req, out in EXAMPLES)
 )

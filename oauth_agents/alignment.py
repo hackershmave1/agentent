@@ -29,10 +29,11 @@ import json
 import os
 import re
 import time
+import urllib.error
 import urllib.request
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from . import telemetry
 
@@ -95,6 +96,23 @@ class Verdict(BaseModel):
     reason: str = Field(max_length=300)
     suggestion: str = Field(default="", max_length=300)
 
+    @field_validator("reason", "suggestion", mode="before")
+    @classmethod
+    def _trim(cls, v):  # a long reason is no reason to lose the verdict
+        return v[:297] + "..." if isinstance(v, str) and len(v) > 300 else v
+
+
+def parse_verdict(text: str) -> Verdict:
+    """The model's answer as a Verdict: plain JSON, or JSON inside a code fence or after a preamble."""
+    text = (text or "").strip()
+    try:
+        return Verdict.model_validate_json(text)
+    except ValidationError:
+        m = re.search(r"\{.*\}", text, re.S)
+        if not m:
+            raise
+        return Verdict.model_validate_json(m.group(0))
+
 
 SYSTEM = (
     "You check one proposed step of an AI assistant against the user's own request. You see the request, the kinds "
@@ -146,17 +164,27 @@ class ModelChecker:
 
     def check(self, req: AlignmentRequest) -> Verdict:
         user = "Check this step.\n\n" + req.model_dump_json(indent=2)
+        last: Exception | None = None
+        for _ in range(2):  # one retry: a dropped connection or a malformed answer shouldn't turn a step into a card
+            try:
+                return parse_verdict(self._ask(user))
+            except Exception as e:
+                last = e
+        raise last
+
+    def _ask(self, user: str) -> str:
+        # 1024 tokens: reasoning models spend part of max_tokens thinking before they write the answer.
         if self.provider == "openrouter":
             resp = self.caller.chat([{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}],
-                                    max_tokens=400, response_format={"type": "json_schema", "json_schema": {
+                                    max_tokens=1024, response_format={"type": "json_schema", "json_schema": {
                                         "name": "verdict", "strict": True, "schema": _schema()}})
-            text = resp["choices"][0]["message"].get("content") or ""
-        else:
-            resp = self.caller.create(system=SYSTEM, max_tokens=400, messages=[{"role": "user", "content": user}],
-                                      output_config={"effort": "low", "format": {"type": "json_schema",
-                                                                                  "schema": _schema()}})
-            text = "".join(b.text for b in resp.content if b.type == "text")
-        return Verdict.model_validate_json(text)
+            msg = resp["choices"][0]["message"]
+            if not (msg.get("content") or "").strip():
+                raise ValueError(f"empty answer (finish_reason {resp['choices'][0].get('finish_reason')})")
+            return msg["content"]
+        resp = self.caller.create(system=SYSTEM, max_tokens=1024, messages=[{"role": "user", "content": user}],
+                                  output_config={"effort": "low", "format": {"type": "json_schema", "schema": _schema()}})
+        return "".join(b.text for b in resp.content if b.type == "text")
 
 
 class HttpChecker:
@@ -164,15 +192,22 @@ class HttpChecker:
 
     def __init__(self, url: str | None = None, timeout_s: float | None = None):
         self.url = (url or os.environ.get("AGENTENT_ALIGNMENT_URL") or "http://127.0.0.1:8766").rstrip("/")
-        self.timeout_s = timeout_s or float(os.environ.get("AGENTENT_ALIGNMENT_TIMEOUT_S", "10"))
+        self.timeout_s = timeout_s or float(os.environ.get("AGENTENT_ALIGNMENT_TIMEOUT_S", "30"))
         self.name = f"alignment service at {self.url}"
 
     def check(self, req: AlignmentRequest) -> Verdict:
         body = req.model_dump_json().encode()
         r = urllib.request.Request(self.url + "/check", body, {"Content-Type": "application/json"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # localhost: never through a proxy
-        with opener.open(r, timeout=self.timeout_s) as resp:
-            return Verdict.model_validate_json(resp.read())
+        try:
+            with opener.open(r, timeout=self.timeout_s) as resp:
+                return Verdict.model_validate_json(resp.read())
+        except urllib.error.HTTPError as e:  # the service says why: "the check failed (ValidationError: ...)"
+            try:
+                why = json.loads(e.read()).get("error", "")
+            except Exception:
+                why = ""
+            raise RuntimeError(f"alignment service returned HTTP {e.code}" + (f": {why}" if why else "")) from e
 
 
 def checker_from_env(agent: str, provider=None):

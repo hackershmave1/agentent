@@ -419,7 +419,10 @@ def ceiling_for(actions: list[str], left_out: list[str] = ()) -> set[str]:
     """Tools a request's actions allow (decision 3: drafts always; a request that names no write gets read + drafts)."""
     from .scopes import TEMPLATES
     from .world import TOOLS
-    scopes = {TEMPLATES[a].scope for a in [*actions, *left_out] if a in TEMPLATES}
+    named = [*actions, *left_out]
+    if "pay_invoice" in named:  # you can't pay an invoice you haven't found: reading mail comes with paying
+        named.append("read_emails")
+    scopes = {TEMPLATES[a].scope for a in named if a in TEMPLATES}
     return {t for t, spec in TOOLS.items() if spec.scope in scopes} | {"draft_email"}
 
 

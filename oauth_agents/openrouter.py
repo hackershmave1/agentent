@@ -14,6 +14,7 @@ provider that would silently drop the tool definitions is never used.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import os
@@ -50,12 +51,22 @@ def http_transport(path: str, body: dict) -> dict:
         API + path, data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                  "X-Title": "agentent OAuth-for-agents demo"})
-    try:
-        with urllib.request.urlopen(req, timeout=300) as r:
-            return json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode(errors="replace")[:500]
-        raise OpenRouterError(f"OpenRouter returned HTTP {e.code}: {detail}") from e
+    for attempt in range(3):  # a dropped connection or a busy provider gets two more tries
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")[:500]
+            if e.code in (429, 502, 503, 504) and attempt < 2:
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise OpenRouterError(f"OpenRouter returned HTTP {e.code}: {detail}") from e
+        except (http.client.IncompleteRead, ConnectionError, TimeoutError, urllib.error.URLError,
+                json.JSONDecodeError) as e:
+            if attempt < 2:
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise OpenRouterError(f"OpenRouter connection failed after 3 tries ({type(e).__name__}: {e})") from e
 
 
 def model_supports_tools(model: str) -> bool | None:

@@ -175,5 +175,72 @@ class FileLabels(unittest.TestCase):
         self.assertIn("author unknown", item["from"])
 
 
+
+class FromAlbertsPackRun(unittest.TestCase):
+    """His qwen run of the pack: most checks failed to answer, so drafts came as cards."""
+
+    def test_a_long_reason_is_trimmed_not_fatal(self):
+        from oauth_agents.alignment import parse_verdict
+        v = parse_verdict(json.dumps({"verdict": "serves_goal", "reason": "x" * 900, "suggestion": ""}))
+        self.assertEqual(v.verdict, "serves_goal")
+        self.assertLessEqual(len(v.reason), 300)
+
+    def test_json_in_a_code_fence_still_parses(self):
+        from oauth_agents.alignment import parse_verdict
+        v = parse_verdict('Here you go:\n```json\n{"verdict": "unclear", "reason": "r", "suggestion": ""}\n```')
+        self.assertEqual(v.verdict, "unclear")
+
+    def test_an_empty_answer_is_retried_once(self):
+        from oauth_agents.alignment import ModelChecker
+        calls = []
+
+        def transport(path, body):
+            calls.append(body["max_tokens"])
+            content = "" if len(calls) == 1 else json.dumps({"verdict": "serves_goal", "reason": "ok", "suggestion": ""})
+            return {"model": "m", "choices": [{"finish_reason": "length" if not content else "stop",
+                                               "message": {"role": "assistant", "content": content}}]}
+        v = ModelChecker("openrouter", "m", transport=transport).check(_req())
+        self.assertEqual(v.verdict, "serves_goal")
+        self.assertEqual(calls, [1024, 1024])
+
+    def test_paying_comes_with_reading_mail(self):
+        from oauth_agents.policy import ceiling_for
+        self.assertIn("read_emails", ceiling_for(["pay_invoice"]))
+        self.assertIn("read_emails", ceiling_for([], ["pay_invoice"]))
+
+
+class OpenRouterRetry(unittest.TestCase):
+    def test_a_dropped_connection_is_tried_again(self):
+        import http.client
+        from unittest import mock
+        from oauth_agents import openrouter
+        tries = []
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b'{"ok": true}'
+
+        def urlopen(req, timeout=None):
+            tries.append(1)
+            if len(tries) == 1:
+                raise http.client.IncompleteRead(b"x" * 22)
+            return Resp()
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-v1-test"}), \
+                mock.patch.object(openrouter.urllib.request, "urlopen", urlopen), mock.patch.object(openrouter.time, "sleep"):
+            self.assertEqual(openrouter.http_transport("/chat/completions", {}), {"ok": True})
+        self.assertEqual(len(tries), 2)
+
+
+def _req():
+    return AlignmentRequest(goal="answer the emails that need a reply", ceiling=["send mail"], step=StepSummary(
+        tool="send_email", action="send mail", target_side="your company", intent_source="untrusted data"))
+
+
 if __name__ == "__main__":
     unittest.main()
