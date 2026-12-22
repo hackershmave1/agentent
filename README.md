@@ -35,19 +35,7 @@ Treat every user request like an OAuth authorization request.
 
 Before the agent reads a single email, work out the smallest set of scopes the task needs, have a token server sign a token with only those scopes, and make every tool call pass through one enforcement point that holds that token. The agent can propose any call it likes. Only the enforcement point can turn a call into an action, and each tool checks the token again before it runs.
 
-```mermaid
-flowchart LR
-    R["Your request<br/>(any language)"] --> C["Intent classifier<br/>(sees only the request)"]
-    C -- "validated actions<br/>(Pydantic, fixed list)" --> T["Template library<br/>(decides scopes + limits)"]
-    T -- "client_credentials,<br/>only these scopes" --> H[("Token server<br/>Ory Hydra")]
-    H -- "signed JWT, 15 min" --> E
-    A["Agent model"] -- "proposed tool call" --> E{"Enforcement point"}
-    E -- "token invalid or scope not in it" --> X1["Blocked: step-up needed"]
-    E -- "argument outside limits" --> X2["Blocked"]
-    E -- "untrusted value in an outbound field,<br/>or money / irreversible" --> P["You approve this exact call, once"]
-    E -- "allowed, with the token" --> TL[("Tool<br/>checks the token itself")]
-    TL -- "output labeled by who wrote it" --> A
-```
+![Architecture: the intent classifier and Ory Hydra decide the scopes before anything is read; the enforcement point checks every call; each tool verifies the token itself](docs/architecture.svg)
 
 ### Not quite OAuth, on purpose
 
@@ -167,7 +155,7 @@ Output is color-coded in a terminal: **YOU** (your request), **CLASSIFY** (the a
 
 ### In VS Code
 
-Open the folder in VS Code and use **Terminal > Run Task...**:
+Open the folder in VS Code, pick your Python interpreter (**Python: Select Interpreter**, for example the `.venv` you made), and use **Terminal > Run Task...**. The tasks run with the interpreter you picked:
 
 - **agentent: run demo (scripted agent)**, also the default build task (`Ctrl+Shift+B` / `Cmd+Shift+B`)
 - **agentent: install requirements**
