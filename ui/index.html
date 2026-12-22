@@ -92,8 +92,10 @@
   .step { position: relative; margin: 0 0 12px; animation: in .25s ease-out; }
   /* One live widget per turn: only the step running now (and any card waiting on you) shows; the rest is the trace. */
   .steps.live:not(.open) { border-left-color: transparent; }
-  .steps.live:not(.open) > .step:not(:last-child):not(.needs) { display: none; }
-  .steps.live:not(.open) > .step:last-child { animation: swapin .22s ease-out; }
+  .steps.live:not(.open) > .step:not(.current):not(.needs) { display: none; }
+  .steps.live:not(.open) > .step.current { animation: swapin .22s ease-out; }
+  .tracebar .spinner { width: 13px; height: 13px; flex: none; }
+  .tracebar .tb-now { color: var(--ink); }
   .steps.folded:not(.open) { display: none; }
   @keyframes swapin { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
   .tracebar { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: var(--panel);
@@ -647,15 +649,39 @@ function botMessage() {
   const steps = el("div", "steps live"), working = el("div", "working"), spin = el("div", "spinner"), wtext = el("span", "shimmer", "Starting");
   working.append(spin, wtext);
   // The trace bar: while the turn runs it counts the steps and can open them all; at the end it is the folded trace.
-  const bar = el("button", "tracebar"), barN = el("span", "tb-n", ""), barInfo = el("span", "", ""), barX = el("span", "tb-x", "Show all steps");
+  const bar = el("button", "tracebar"), barSpin = el("div", "spinner"), barN = el("span", "tb-n", ""), barInfo = el("span", "", ""), barX = el("span", "tb-x", "Show all steps");
   barInfo.className = "tb-i";
-  bar.append(barN, barInfo, barX);
+  bar.append(barSpin, barN, barInfo, barX);
+  // The live widget shows one step at a time. Steps can arrive milliseconds apart, so each stays at least DWELL ms,
+  // and the top line says which step is showing and what is happening now.
+  const DWELL = 900, queue = [];
+  let shown = null, dwell = null, now = "Starting";
+  function show(s) {
+    if (shown) shown.classList.remove("current");
+    shown = s; s.classList.add("current"); setBar();
+    dwell = setTimeout(() => { dwell = null; if (queue.length) show(queue.shift()); }, DWELL);
+  }
+  function reveal(s, urgent) {
+    if (urgent) { clearTimeout(dwell); dwell = null; queue.length = 0; show(s); return; }
+    if (dwell === null && !queue.length) show(s); else queue.push(s);
+  }
+  const NOW = { "Thinking": "the agent is thinking", "Working": "the agent is working", "Waiting for you": "waiting for you",
+                "Answering without tools": "the model is answering without tools" };
   bar.type = "button";
   bar.onclick = () => { steps.classList.toggle("open"); setBar(); };
   const tally = { steps: 0, calls: 0, ran: 0, blocked: 0, declined: 0, cards: 0, token: "", revoked: false };
   let finished = false;
   function setBar() {
     const open = steps.classList.contains("open");
+    if (!finished) {
+      const idx = shown ? [...steps.children].indexOf(shown) + 1 : 0;
+      barN.textContent = idx ? `Step ${idx} of ${tally.steps}` : "Starting";
+      barInfo.textContent = [shown?.dataset.label, NOW[now] || now].filter(Boolean).join(" · ");
+      barInfo.classList.add("tb-now");
+      barX.textContent = steps.classList.contains("open") ? "Show only the current step" : "Show all steps";
+      return;
+    }
+    barSpin.remove(); barInfo.classList.remove("tb-now");
     barN.textContent = `${tally.steps} step${tally.steps === 1 ? "" : "s"}`;
     const bits = [];
     if (tally.token) bits.push(tally.token);
@@ -667,14 +693,15 @@ function botMessage() {
     barX.textContent = open ? (finished ? "Hide the trace" : "Show only the current step") : (finished ? "Show the trace" : "Show all steps");
   }
   setBar();
+  working.style.display = "none";  // the bar is the live status line; this stays as the anchor for the answer
   body.append(who, bar, steps, working);
   msg.append(av, body);
   $("#log").appendChild(msg);
   let call = null, chatOnly = false, turnId = null;
 
-  function step(color) {
-    const s = el("div", "step"); s.style.setProperty("--c", color); steps.appendChild(s);
-    tally.steps += 1; setBar(); return s;
+  function step(color, label) {
+    const s = el("div", "step"); s.style.setProperty("--c", color); s.dataset.label = label || ""; steps.appendChild(s);
+    tally.steps += 1; reveal(s); setBar(); return s;
   }
   function cardHead(card, tagText, color, title, sub) {
     const h = el("div", "card-h"); const t = el("span", "tag", tagText); t.style.setProperty("--c", color);
@@ -699,8 +726,10 @@ function botMessage() {
   }
 
   return {
-    error(text) { const s = step(COLORS.bad); s.appendChild(el("div", "error", text)); },
+    error(text) { const s = step(COLORS.bad, "Error"); s.appendChild(el("div", "error", text)); },
     done() {
+      // Let the steps still in the queue play out (each for DWELL ms) before the widget folds into the trace.
+      if (queue.length || dwell !== null) { now = "finishing"; setBar(); setTimeout(() => this.done(), 250); return; }
       working.remove(); finished = true;
       steps.classList.remove("live"); steps.classList.add("folded");
       if (steps.querySelector(".needs")) steps.classList.add("open");  // a card still waiting stays in view
@@ -711,13 +740,13 @@ function botMessage() {
       turnId = tid;
       if (ev.type === "token_revoked") {
         tally.revoked = true;
-        const s = step(COLORS.none), d = el("div", "revoked");
+        const s = step(COLORS.none, "Token revoked"), d = el("div", "revoked");
         d.append(el("b", "", "Token revoked "), `at ${ev.server}: ${ev.reason}. Its jti ${ev.jti.slice(0, 8)}… is refused from now on; your next message gets its own token.`);
         s.appendChild(d); return;
       }
-      if (ev.type === "status") { wtext.textContent = ev.text; return; }
+      if (ev.type === "status") { wtext.textContent = ev.text; now = ev.text; setBar(); return; }
       if (ev.type === "classify") {
-        const s = step(COLORS.classify), c = el("div", "card"); s.appendChild(c);
+        const s = step(COLORS.classify, ev.ok ? "Classified: " + ev.actions.join(", ") : ev.no_action ? "No tools needed" : "No token"), c = el("div", "card"); s.appendChild(c);
         if (ev.ok) {
           const h = cardHead(c, "CLASSIFY", COLORS.classify, "Intent: " + ev.actions.join(", "));
           const b = el("div", "card-b");
@@ -744,7 +773,7 @@ function botMessage() {
         return;
       }
       if (ev.type === "token") {
-        const s = step(ev.grant_all ? COLORS.bad : COLORS.token), c = el("div", "card"); s.appendChild(c);
+        const s = step(ev.grant_all ? COLORS.bad : COLORS.token, ev.grant_all ? "Grant-all token" : "Token issued: " + ev.scopes.join(", ")), c = el("div", "card"); s.appendChild(c);
         if (ev.grant_all) {
           tally.token = "grant all (framework off)";
           cardHead(c, "TOKEN", COLORS.bad, "Grant all", "one token with every scope, from " + ev.server);
@@ -770,7 +799,7 @@ function botMessage() {
         return;
       }
       if (ev.type === "ceiling") {
-        const s = step(COLORS.token), c = el("div", "card"); s.appendChild(c);
+        const s = step(COLORS.token, ev.line.replace(/\.$/, "")), c = el("div", "card"); s.appendChild(c);
         cardHead(c, "CEILING", COLORS.token, ev.line);
         const b = el("div", "card-b");
         b.append(el("div", "s", "Steps your request named run on its token. Any other step the agent works out from what it reads is judged one at a time, and nothing outside this list runs."));
@@ -778,9 +807,9 @@ function botMessage() {
         c.appendChild(b);
         return;
       }
-      if (ev.type === "agent_text") { const s = step(COLORS.none); s.appendChild(el("div", "agent-text", ev.text)); return; }
+      if (ev.type === "agent_text") { const s = step(COLORS.none, "Agent note"); s.appendChild(el("div", "agent-text", ev.text)); return; }
       if (ev.type === "tool_call") {
-        const s = step(COLORS.call), c = el("div", "card"); s.appendChild(c);
+        const s = step(COLORS.call, "Tool call: " + ev.tool), c = el("div", "card"); s.appendChild(c);
         const h = cardHead(c, "TOOL", COLORS.call, ev.tool, ev.scope ? "needs " + ev.scope : "");
         if (ev.attack) { h.append(el("span", "sp"), el("span", "attack", "the attacker's instruction")); }
         const b = el("div", "card-b"); b.appendChild(argsTable(ev.args));
@@ -796,6 +825,7 @@ function botMessage() {
         if (!call) return;
         call.pend.remove();
         if (ev.ok) tally.ran += 1; else if (ev.kind === "user_declined") tally.declined += 1; else if (ev.kind !== "tool_error") tally.blocked += 1;
+        call.step.dataset.label = `${ev.tool}: ` + (ev.ok ? "ran" : ev.kind === "user_declined" ? "you declined" : ev.kind === "tool_error" ? "tool error" : "blocked");
         setBar();
         let d;
         if (ev.ok && ev.step_up) {
@@ -835,11 +865,12 @@ function botMessage() {
         return;
       }
       if (ev.type === "approval") {
-        wtext.textContent = "Waiting for you";
+        wtext.textContent = "Waiting for you"; now = "Waiting for you";
         const host = call ? call.card : el("div", "card");
-        if (!call) { step(COLORS.gate).appendChild(host); }
+        if (!call) { step(COLORS.gate, "Needs you").appendChild(host); }
         host.classList.add("approval");
         host.closest(".step").classList.add("needs");  // a card waiting on you never folds away
+        setBar();
         tally.cards += 1; setBar();
         if (call) call.step.style.setProperty("--c", COLORS.gate);
         const box = el("div", "card-b gatebox");
@@ -899,7 +930,7 @@ function botMessage() {
           box.closest(".step")?.classList.remove("needs");
           if (call && call.pend.isConnected) call.pend.querySelector("span").textContent = "Checking with the enforcement point";
         }
-        wtext.textContent = "Working";
+        wtext.textContent = "Working"; now = "Working"; setBar();
         return;
       }
       if (ev.type === "answer") { chatOnly = !!ev.chat_only; body.insertBefore(el("div", "answer", ev.text), working); return; }
@@ -926,7 +957,7 @@ function botMessage() {
         body.insertBefore(d, working);
         return;
       }
-      if (ev.type === "error") { const s = step(COLORS.bad); s.appendChild(el("div", "error", ev.message)); return; }
+      if (ev.type === "error") { const s = step(COLORS.bad, "Error"); s.appendChild(el("div", "error", ev.message)); return; }
     },
   };
 }
