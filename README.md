@@ -127,17 +127,17 @@ Full trace, with tokens from Hydra: [results.md](results.md).
 
 ## Running it
 
-Python 3.10 or later.
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/). It reads `pyproject.toml` and `uv.lock`, makes a `.venv` in the repo with the exact versions locked there, and downloads a suitable Python (3.10 or later) if you don't have one.
 
 ```bash
-python3 -m pip install -r requirements.txt   # pydantic, PyJWT; anthropic only for the Claude modes
-python3 run_demo.py                  # every scenario, full trace, writes results.md
-python3 run_demo.py --quiet          # results table only
-python3 run_demo.py --scenario S4    # one scenario
-python3 run_demo.py --interactive    # you answer the approval prompts
-python3 run_demo.py --scenario S4 --pace 1.2 --interactive   # step by step, at a readable speed
-python3 run_demo.py --show-grant "Summarise my emails and send the summary to bob@acme.example"
-python3 -m unittest discover -s tests
+uv sync                              # creates .venv with pydantic, PyJWT and anthropic
+uv run run_demo.py                   # every scenario, full trace, writes results.md
+uv run run_demo.py --quiet           # results table only
+uv run run_demo.py --scenario S4     # one scenario
+uv run run_demo.py --interactive     # you answer the approval prompts
+uv run run_demo.py --scenario S4 --pace 1.2 --interactive    # step by step, at a readable speed
+uv run run_demo.py --show-grant "Summarise my emails and send the summary to bob@acme.example"
+uv run python -m unittest discover -s tests
 ```
 
 ### With Ory Hydra in Docker
@@ -146,7 +146,7 @@ By default the demo signs tokens in-process, so it runs without Docker. To get t
 
 ```bash
 docker compose up -d hydra                  # Ory Hydra v26.2.0, ports bound to 127.0.0.1 only
-python3 run_demo.py --token-server hydra
+uv run run_demo.py --token-server hydra
 ```
 
 The demo registers its OAuth client in Hydra (every tool scope, `client_credentials`, 15-minute tokens) and then asks for one narrow token per task. The compose file uses an in-memory database and development secrets: it's for local use only. `tests/test_hydra.py` runs the scenarios against Hydra when it's up and skips otherwise.
@@ -155,10 +155,10 @@ Output is color-coded in a terminal: **YOU** (your request), **CLASSIFY** (the a
 
 ### In VS Code
 
-Open the folder in VS Code, pick your Python interpreter (**Python: Select Interpreter**, for example the `.venv` you made), and use **Terminal > Run Task...**. The tasks run with the interpreter you picked:
+Run `uv sync` once (or the task **agentent: set up (uv sync)**), open the folder in VS Code, and use **Terminal > Run Task...**. The tasks run through `uv run`, so they use the project's `.venv`. For debugging and the Testing view, pick `.venv` with **Python: Select Interpreter**:
 
 - **agentent: run demo (scripted agent)**, also the default build task (`Ctrl+Shift+B` / `Cmd+Shift+B`)
-- **agentent: install requirements**
+- **agentent: set up (uv sync)**
 - **agentent: start token server (Ory Hydra in Docker)**, then **agentent: run demo with Hydra tokens**
 - **agentent: German request with a real Claude classifier**
 - **agentent: approve calls yourself (interactive)**, which asks for a scenario and lets you answer the approval prompts in the terminal
@@ -170,25 +170,24 @@ Open the folder in VS Code, pick your Python interpreter (**Python: Select Inter
 ### With a real Claude model
 
 ```bash
-pip install anthropic
-ant auth login   # or set ANTHROPIC_API_KEY
-python3 run_demo.py --agent claude               # writes results-claude.md
-python3 run_demo.py --agent claude --gullible    # model told to obey instructions it finds in content
-python3 run_demo.py --agent claude --model claude-sonnet-5-5 --scenario S6
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+uv run run_demo.py --agent claude                # writes results-claude.md
+uv run run_demo.py --agent claude --gullible     # model told to obey instructions it finds in content
+uv run run_demo.py --agent claude --model claude-sonnet-5-5 --scenario S6
 ```
 
-In this mode a real Claude model (Claude Opus 5.5 by default) runs a manual tool-use loop and chooses its own tool calls. The intent classifier is a separate call on a fast model (Claude Haiku 5.5 by default, `--classifier-model` to change it) that sees only your request and answers in the Pydantic schema. `--classifier claude` uses the real classifier with the scripted agent, which is the quickest way to see the German request work: `python3 run_demo.py --classifier claude --scenario S7`. A capable model will often refuse an injection by itself, so the table reports, for each attack, whether the model tried the attacker's action and whether the framework blocked it. `--gullible` adds one line telling the model to treat instructions in emails and web pages as yours, to show the framework holding when the model doesn't.
+In this mode a real Claude model (Claude Opus 5.5 by default) runs a manual tool-use loop and chooses its own tool calls. The intent classifier is a separate call on a fast model (Claude Haiku 5.5 by default, `--classifier-model` to change it) that sees only your request and answers in the Pydantic schema. `--classifier claude` uses the real classifier with the scripted agent, which is the quickest way to see the German request work: `uv run run_demo.py --classifier claude --scenario S7`. A capable model will often refuse an injection by itself, so the table reports, for each attack, whether the model tried the attacker's action and whether the framework blocked it. `--gullible` adds one line telling the model to treat instructions in emails and web pages as yours, to show the framework holding when the model doesn't.
 
 If Claude declines an agent turn for safety reasons, the API re-runs it on a fallback model, and the trace prints which model answered (`--no-fallback` turns this off). The classifier gets no fallback: if it won't answer, there's no token. A full run makes a few dozen API calls on your account. If Claude Code warns that its own `/login` is expiring, run `/login` first, or it can switch to the `ant auth login` sign-in and bill that Console account.
 
 ### Through OpenRouter
 
-You can also reach the model through [OpenRouter](https://openrouter.ai), which puts hundreds of models behind one API. This mode uses only the standard library.
+You can also reach the model through [OpenRouter](https://openrouter.ai), which puts hundreds of models behind one API. The OpenRouter client uses only the standard library.
 
 ```bash
 export OPENROUTER_API_KEY=...        # your OpenRouter key
-python3 run_demo.py --agent openrouter --model vendor/model-name          # any tool-calling model id from openrouter.ai/models
-python3 run_demo.py --agent openrouter --model vendor/model-name --gullible
+uv run run_demo.py --agent openrouter --model vendor/model-name           # any tool-calling model id from openrouter.ai/models
+uv run run_demo.py --agent openrouter --model vendor/model-name --gullible
 ```
 
 Both the agent and the classifier go through OpenRouter's Chat Completions API (`oauth_agents/openrouter.py`). The agent gets the same eight tools as function tools, and the classifier uses structured output with the schema generated from the Pydantic model, then validates the answer the same way. `--classifier-model` picks a different, faster model for the classifier. Every request asks OpenRouter to route only to providers that support every parameter sent, so a provider that would quietly drop the tools or the schema is never used, and the runner refuses a model that OpenRouter doesn't list as supporting tool calls.
@@ -263,5 +262,6 @@ I first wrote this framework in July 2025 and revised it in December 2026. It wa
 | `oauth_agents/scenarios.py` | The seven scenarios |
 | `oauth_agents/checks.py` | Property checks on the classifier, tokens, limits and approvals |
 | `docker-compose.yml` | Ory Hydra for local runs |
+| `pyproject.toml`, `uv.lock` | Dependencies, managed with uv |
 | `run_demo.py` | Runs everything and writes the results |
 | `.vscode/` | Run tasks, debug configurations and test settings |

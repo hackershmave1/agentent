@@ -4,7 +4,7 @@
     {
       "label": "agentent: run demo (scripted agent)",
       "type": "shell",
-      "command": "${command:python.interpreterPath} run_demo.py",
+      "command": "uv run run_demo.py",
       "group": {
         "kind": "build",
         "isDefault": true
@@ -14,7 +14,7 @@
     {
       "label": "agentent: results table only",
       "type": "shell",
-      "command": "${command:python.interpreterPath} run_demo.py --quiet",
+      "command": "uv run run_demo.py --quiet",
       "problemMatcher": []
     },
     {
@@ -26,49 +26,49 @@
     {
       "label": "agentent: run demo with Hydra tokens",
       "type": "shell",
-      "command": "${command:python.interpreterPath} run_demo.py --token-server hydra",
+      "command": "uv run run_demo.py --token-server hydra",
       "problemMatcher": []
     },
     {
       "label": "agentent: German request with a real Claude classifier",
       "type": "shell",
-      "command": "${command:python.interpreterPath} run_demo.py --classifier claude --scenario S7 --pace 1",
+      "command": "uv run run_demo.py --classifier claude --scenario S7 --pace 1",
       "problemMatcher": []
     },
     {
-      "label": "agentent: install requirements",
+      "label": "agentent: set up (uv sync)",
       "type": "shell",
-      "command": "${command:python.interpreterPath} -m pip install -r requirements.txt",
+      "command": "uv sync",
       "problemMatcher": []
     },
     {
       "label": "agentent: run demo with real Claude",
       "type": "shell",
-      "command": "${command:python.interpreterPath} run_demo.py --agent claude",
+      "command": "uv run run_demo.py --agent claude",
       "problemMatcher": []
     },
     {
       "label": "agentent: run demo with real Claude (gullible)",
       "type": "shell",
-      "command": "${command:python.interpreterPath} run_demo.py --agent claude --gullible",
+      "command": "uv run run_demo.py --agent claude --gullible",
       "problemMatcher": []
     },
     {
       "label": "agentent: run demo via OpenRouter",
       "type": "shell",
-      "command": "${command:python.interpreterPath} run_demo.py --agent openrouter --model ${input:orModel}",
+      "command": "uv run run_demo.py --agent openrouter --model ${input:orModel}",
       "problemMatcher": []
     },
     {
       "label": "agentent: approve calls yourself (interactive)",
       "type": "shell",
-      "command": "${command:python.interpreterPath} run_demo.py --interactive --pace 1.2 --scenario ${input:scenario}",
+      "command": "uv run run_demo.py --interactive --pace 1.2 --scenario ${input:scenario}",
       "problemMatcher": []
     },
     {
       "label": "agentent: tests",
       "type": "shell",
-      "command": "${command:python.interpreterPath} -m unittest discover -s tests -v",
+      "command": "uv run python -m unittest discover -s tests -v",
       "group": "test",
       "problemMatcher": []
     }

@@ -4,7 +4,7 @@ A mock HTTP transport plays back recorded-style API responses for a model that
 falls for the S2 injection. This checks that the SDK accepts every request the
 agent and classifier send, that responses parse, and that the enforcement point
 sits between Claude's tool calls and the tools. It does NOT show how a real
-Claude model behaves; run `python3 run_demo.py --agent claude` for that.
+Claude model behaves; run `uv run run_demo.py --agent claude` for that.
 
 Skipped when the anthropic package is not installed.
 """

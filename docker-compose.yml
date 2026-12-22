@@ -1,6 +1,6 @@
 # Ory Hydra as the token server, for local development only.
 #   docker compose up -d hydra
-#   python3 run_demo.py --token-server hydra
+#   uv run run_demo.py --token-server hydra
 #
 # In-memory database: Hydra forgets its clients on restart, and the demo
 # registers its client again each run. --dev allows plain HTTP on localhost.

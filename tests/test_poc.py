@@ -1,4 +1,4 @@
-"""Run with: python3 -m unittest discover -s tests"""
+"""Run with: uv run python -m unittest discover -s tests"""
 import sys
 import unittest
 from pathlib import Path

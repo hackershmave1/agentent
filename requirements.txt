@@ -1,3 +1,0 @@
-pydantic>=2          # intent classifier output model
-PyJWT[crypto]>=2.8   # signs and verifies the scoped tokens (RS256)
-anthropic>=2.24      # only for --agent claude / --classifier claude
