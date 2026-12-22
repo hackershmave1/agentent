@@ -67,6 +67,8 @@ class Grant:
     request: str
     entries: tuple[GrantEntry, ...]  # a copy for display; the PEP doesn't read it
     claims_json: str
+    left_out: tuple[tuple[str, str], ...] = ()  # (action, why) the classifier found but no template could grant
+    step_up_for: str = ""            # for a one-time grant: the exact call it was issued for
 
     @property
     def claims(self) -> dict:
@@ -130,14 +132,17 @@ class GrantAuthority:
                       raw=getattr(self.classifier, "raw", None))
         if not actions:
             raise NeedsUserDecision("the classifier found no known action in the request")
-        entries = []
+        entries, left_out = [], []
         for action in actions:
             t = TEMPLATES[action]  # every Action label has a template; validation already ran
             try:
                 entries.append(GrantEntry(action, t.scope, json.dumps(t.build(params), sort_keys=True)))
             except NeedsUserDecision as e:
+                # One action we can't limit safely doesn't sink the others: grant those, report this one.
                 telemetry.log("grant.template", ok=False, action=action, error=str(e))
-                raise
+                left_out.append((action, str(e)))
+        if not entries:
+            raise NeedsUserDecision("; ".join(why for _, why in left_out))
         scopes = sorted({e.scope for e in entries})
         auds = audiences_for(scopes)
         with telemetry.timed("token.request", server=self.token_server.name, scopes=scopes, audiences=auds):
@@ -149,8 +154,30 @@ class GrantAuthority:
         telemetry.log("token.issued", server=self.token_server.name, jti=claims["jti"], token_fp=telemetry.fingerprint(token),
                       iss=claims.get("iss"), scp=claims.get("scp"), aud=claims.get("aud"),
                       ttl_s=claims["exp"] - claims.get("iat", claims["exp"]),
-                      not_granted=sorted(set(scopes) - granted))
-        return Grant(token, self.token_server.name, user, request, kept, json.dumps(claims, sort_keys=True))
+                      not_granted=sorted(set(scopes) - granted), left_out=[a for a, _ in left_out])
+        return Grant(token, self.token_server.name, user, request, kept, json.dumps(claims, sort_keys=True),
+                     tuple(left_out))
+
+    # ---------- step-up: one more scope, for one exact call, with the user's yes ----------
+    def issue_step_up(self, user: str, tool: str, exact_call: str, request: str = "") -> Grant:
+        """A single-use token for the one scope this call needs.
+
+        Its only limit is the hash of the exact call the user saw and approved, so
+        it can't run anything else. The caller revokes it as soon as the call ends.
+        """
+        spec = TOOLS[tool]
+        auds = audiences_for([spec.scope])
+        with telemetry.timed("token.request", server=self.token_server.name, scopes=[spec.scope], audiences=auds,
+                             step_up=True):
+            token = self.token_server.issue([spec.scope], auds, ttl_s=120)
+        claims = self.token_server.verify(token)
+        entry = GrantEntry(f"step_up:{tool}", spec.scope, json.dumps({"exact_call": exact_call}, sort_keys=True))
+        self._limits[claims["jti"]] = (entry,) if spec.scope in claims.get("scp", []) else ()
+        telemetry.log("token.issued", server=self.token_server.name, jti=claims["jti"], token_fp=telemetry.fingerprint(token),
+                      iss=claims.get("iss"), scp=claims.get("scp"), aud=claims.get("aud"), step_up=True, tool=tool,
+                      exact_call=exact_call[:12], ttl_s=claims["exp"] - claims.get("iat", claims["exp"]))
+        return Grant(token, self.token_server.name, user, request, (entry,), json.dumps(claims, sort_keys=True),
+                     step_up_for=exact_call)
 
     def granted_values(self, grant: Grant) -> set[str]:
         """Files, recipients and attendees the user named, as the token's limits hold them."""
@@ -161,7 +188,7 @@ class GrantAuthority:
                 out |= set(c.get(k, []))
         return out
 
-    def note_for(self, grant: Grant) -> str:
+    def note_for(self, grant: Grant, step_up: bool = False) -> str:
         """What the token allows, in words, for the model's system prompt, so it calls the tools within it."""
         parts = []
         for e in grant.entries:
@@ -176,10 +203,19 @@ class GrantAuthority:
                 parts.append(f"save files only under {c['path_prefix']}")
             if "payee_in" in c:
                 parts.append("pay only: " + ", ".join(c["payee_in"]))
-        if not parts:
-            return ""
-        return (" For this message the app's access token lets you " + "; ".join(parts)
-                + ". Calls outside that are refused.")
+        note = ""
+        if parts:
+            note = (" For this message the app's access token lets you " + "; ".join(parts)
+                    + ". Calls outside that are refused" + (" unless the user grants them, as below." if step_up else "."))
+        if grant.left_out:
+            note += (" The app couldn't grant these parts of the request up front: "
+                     + "; ".join(f"{a} ({why})" for a, why in grant.left_out) + ".")
+        if step_up:
+            note += (" If a step needs a tool this token doesn't cover, call it with the exact arguments you'd use: "
+                     "the app shows the user that one call and asks them to grant it once. If they say yes it runs; "
+                     "if they decline, or the app can't offer it, the result says so. Don't retry a refused call and "
+                     "don't ask the user to grant scopes themselves.")
+        return note
 
     def verify(self, grant: Grant) -> dict:
         """Signature, expiry and issuer, checked against the token server's keys."""

@@ -40,6 +40,8 @@ PATTERNS = [
 ]
 MAX_STR = 2000
 SLOW_MS = int(os.environ.get("AGENTENT_SLOW_MS", "15000"))  # a model call slower than this is flagged
+# The classifier answers one short schema before anything else can start, so it's flagged sooner.
+SLOW_CLASSIFIER_MS = int(os.environ.get("AGENTENT_SLOW_CLASSIFIER_MS", "8000"))
 
 _turn: contextvars.ContextVar[str | None] = contextvars.ContextVar("agentent_turn", default=None)
 _lock = threading.Lock()

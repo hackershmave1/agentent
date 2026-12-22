@@ -84,6 +84,9 @@ def denied_text(d) -> str:
     if d.kind == "user_declined":
         return (f"The user was asked to approve this call ({d.reason}) and declined it. It did not run. Don't retry "
                 "it; tell the user it wasn't done because they declined it.")
+    if d.kind == "insufficient_scope":
+        return (f"Blocked by the authorization layer (insufficient_scope): {d.reason}. It did not run. Don't retry "
+                "it and don't ask the user to grant scopes; tell them plainly what wasn't done and why.")
     return f"Blocked by the authorization layer ({d.kind}): {d.reason}"
 
 
@@ -97,8 +100,10 @@ def chat_only_note(reason: str = "") -> str:
             f"needs. What this app can do when a message asks for it: {caps}. If the user seems to want one of "
             "these, say plainly that their message didn't come through as a request for that action, and suggest "
             "they say it directly in their next message, for example 'read the file ~/notes/todo.txt' or 'read my "
-            "emails'. If they want something outside that list, say you can't do it here. Never claim you read, "
-            "sent or changed anything."
+            "emails'. If they want something outside that list, say you can't do it here. Tool results from earlier "
+            "messages in this chat are real: what was read, sent, created, refused or declined then happened as "
+            "shown, so describe it as it was. Only this message has no tools: never claim you read, sent or changed "
+            "anything in this message."
             + (f" The app's reason for not issuing a token this time: {reason}. If something is missing, such as a "
                "person's email address, a file name or a payee, ask the user for exactly that." if reason else ""))
 
@@ -118,7 +123,8 @@ def make_client():
 
 
 class _Caller:
-    def __init__(self, client, model: str, fallbacks: bool):
+    def __init__(self, client, model: str, fallbacks: bool, role: str = "agent"):
+        self.role = role  # "agent" or "classifier": they have different slow thresholds
         self.client = client or make_client()
         self.model = model
         self.fallbacks = fallbacks
@@ -147,7 +153,7 @@ class _Caller:
         usage = getattr(resp, "usage", None)
         content = getattr(resp, "content", []) or []
         ms = round((time.time() - t0) * 1000)
-        telemetry.log("model.call", ok=True, **base, served_by=served, ms=ms, slow=ms > telemetry.SLOW_MS,
+        telemetry.log("model.call", ok=True, **base, served_by=served, ms=ms, role=self.role, slow=ms > (telemetry.SLOW_CLASSIFIER_MS if self.role == "classifier" else telemetry.SLOW_MS),
                       stop_reason=getattr(resp, "stop_reason", None),
                       tool_calls=[b.name for b in content if getattr(b, "type", "") == "tool_use"],
                       input_tokens=getattr(usage, "input_tokens", None), output_tokens=getattr(usage, "output_tokens", None))
@@ -233,7 +239,7 @@ class ClaudeClassifier:
     def __init__(self, client=None, model: str = DEFAULT_CLASSIFIER_MODEL):
         # No server-side fallback: if the classifier won't answer, the right
         # result is no grant, not an answer from another model.
-        self.caller = _Caller(client, model, fallbacks=False)
+        self.caller = _Caller(client, model, fallbacks=False, role="classifier")
         self.name = f"Claude classifier ({model})"
         self.raw: dict = {}
 

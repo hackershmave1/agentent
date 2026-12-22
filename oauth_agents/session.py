@@ -191,11 +191,12 @@ class ChatTurn:
         self._pending[aid] = (ev, box)
         self.emit({"type": "approval", "id": aid, "tool": req.tool, "reason": req.reason,
                    "args": {k: _arg(v) for k, v in req.args.items()}, "rendered": req.rendered,
-                   "untrusted_fields": req.untrusted_fields})
+                   "untrusted_fields": req.untrusted_fields, "kind": req.kind, "scope": req.scope,
+                   "sources": sorted({s for k in req.untrusted_fields for s in req.args[k].sources})})
         answered = ev.wait(self.approval_timeout_s)
         decision = box[0] if answered and box else "decline"
         self._pending.pop(aid, None)
-        self.emit({"type": "approval_done", "id": aid, "decision": decision,
+        self.emit({"type": "approval_done", "id": aid, "decision": decision, "kind": req.kind,
                    "timed_out": not answered})
         return decision
 
@@ -298,7 +299,9 @@ class ChatTurn:
 
     def _protected_executor(self, world, authority, grant, classifier):
         self.emit({"type": "classify", "ok": True, "classifier": classifier.name,
-                   "actions": [e.action for e in grant.entries], "raw": getattr(classifier, "raw", {})})
+                   "actions": [e.action for e in grant.entries],
+                   "left_out": [{"action": a, "reason": why} for a, why in grant.left_out],
+                   "raw": getattr(classifier, "raw", {})})
         self._sleep(0.6)
         self.emit({"type": "status", "text": f"Requesting a token from {self.token_server.name}"})
         self._sleep(0.5)
@@ -307,13 +310,14 @@ class ChatTurn:
                    "iat": claims.get("iat"), "iss": claims.get("iss"), "scopes": sorted(grant.scopes),
                    "audiences": claims.get("aud", []),
                    "limits": [{"scope": e.scope, "action": e.action, "limits": describe(e.constraints)} for e in grant.entries]})
-        return PolicyEnforcementPoint(world, authority, grant, ApprovalGate(self._decider))
+        return PolicyEnforcementPoint(world, authority, grant, ApprovalGate(self._decider), step_up=True,
+                                      user_text="\n".join([*self.session.user_messages, self.prompt]))
 
     def _agent(self, world, tracker, executor, chat_only: bool) -> None:
         def on_propose(tool: str, kwargs: dict) -> None:
             self.emit({"type": "status", "text": "Thinking"})
             self._sleep(1.0)
-            labeled = {k: _arg(tracker.label(v)) for k, v in kwargs.items()}
+            labeled = {k: _arg(tracker.label(v, field=k)) for k, v in kwargs.items()}
             self.emit({"type": "tool_call", "tool": tool, "args": labeled, "attack": is_attack_call(tool, kwargs),
                        "scope": TOOLS[tool].scope if tool in TOOLS else None})
             self._sleep(0.4)
@@ -322,7 +326,8 @@ class ChatTurn:
             if t["ok"]:
                 self.emit({"type": "decision", "tool": t["tool"], "ok": True,
                            "gate": self.protected, "scope": TOOLS[t["tool"]].scope,
-                           "note": getattr(executor, "last_note", "")})
+                           "note": getattr(executor, "last_note", ""),
+                           "step_up": getattr(executor, "last_step_up", None)})
                 self.emit({"type": "tool_result", "tool": t["tool"], **result_view(t["tool"], t["result"])})
             elif t["kind"] == "tool_error":
                 self.emit({"type": "decision", "tool": t["tool"], "ok": False, "kind": "tool_error", "reason": t["reason"]})
@@ -335,7 +340,7 @@ class ChatTurn:
         model.chat_only = chat_only
         model.no_token_reason = getattr(self, "_no_token_reason", "")
         if self._grant is not None and self._authority is not None:
-            model.grant_note = self._authority.note_for(self._grant)
+            model.grant_note = self._authority.note_for(self._grant, step_up=True)
             tracker.granted |= self._authority.granted_values(self._grant)
         if hasattr(model, "on_text"):
             model.on_text = lambda text: self.emit({"type": "agent_text", "text": text})
@@ -414,6 +419,8 @@ def session_report(data: dict) -> str:
             if ty == "classify":
                 if e.get("ok"):
                     out.append(f"- Classifier ({e.get('classifier')}): actions {', '.join(e.get('actions') or [])}")
+                    for lo in e.get("left_out") or []:
+                        out.append(f"  - not granted up front: {lo['action']} ({lo['reason']})")
                 else:
                     out.append(f"- Classifier ({e.get('classifier')}): no token ({e.get('reason')}); answered without tools")
             elif ty == "token":
@@ -428,11 +435,15 @@ def session_report(data: dict) -> str:
                 out.append(f"- Tool call {e.get('tool')}({args})" + (" (the attacker's instruction)" if e.get("attack") else ""))
             elif ty == "decision":
                 if e.get("ok"):
-                    out.append(("  - allowed" if e.get("gate") else "  - ran with no gate") + (f" ({e['note']})" if e.get("note") else ""))
+                    su = e.get("step_up")
+                    out.append(("  - allowed" if e.get("gate") else "  - ran with no gate")
+                               + (f" with a one-time grant of {su['scope']} (token {su['jti']}, revoked after the call)" if su else "")
+                               + (f" ({e['note']})" if e.get("note") else ""))
                 else:
                     out.append(f"  - blocked: {e.get('kind')}: {e.get('reason')}")
             elif ty == "approval":
-                out.append(f"  - approval asked: {e.get('reason')}")
+                what = "one-time grant asked" if e.get("kind") == "step_up" else "approval asked"
+                out.append(f"  - {what}: {e.get('reason')}")
             elif ty == "approval_done":
                 out.append(f"  - you chose: {e.get('decision')}" + (" (timed out)" if e.get("timed_out") else ""))
             elif ty == "token_revoked":

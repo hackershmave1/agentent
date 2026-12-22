@@ -101,15 +101,21 @@ class FromSession9f9f(unittest.TestCase):
                          {"title": "trusted", "start": "trusted", "attendees": "trusted", "description": "trusted"})
 
     def test_slow_model_calls_are_flagged(self):
-        old = telemetry.SLOW_MS
-        telemetry.SLOW_MS = -1
+        old = telemetry.SLOW_MS, telemetry.SLOW_CLASSIFIER_MS
+        telemetry.SLOW_MS, telemetry.SLOW_CLASSIFIER_MS = -1, -1
         try:
             ev, _ = run(self.session, "hello", [intent([]), say("hi")])
             t = self.session.turns[-1]["id"]
             calls = [r for r in telemetry.events_for(t) if r["kind"] == "model.call"]
             self.assertTrue(calls and all(r["slow"] for r in calls))
+            self.assertEqual({r["role"] for r in calls}, {"classifier", "agent"})
         finally:
-            telemetry.SLOW_MS = old
+            telemetry.SLOW_MS, telemetry.SLOW_CLASSIFIER_MS = old
+
+    def test_a_13_8_second_classifier_call_is_slow_but_the_same_agent_call_is_not(self):
+        # Dec 22 export dab4b89aed, turn 4: the classifier took 13.8 s and wasn't flagged.
+        self.assertGreater(13800, telemetry.SLOW_CLASSIFIER_MS)
+        self.assertLess(13800, telemetry.SLOW_MS)
 
 
 if __name__ == "__main__":

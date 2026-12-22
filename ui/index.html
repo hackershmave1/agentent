@@ -131,6 +131,8 @@
 
   .approval { border-color: var(--amber-line); box-shadow: 0 0 0 3px #fef3c7; }
   .gatebox { background: var(--amber-bg); }
+  .gatebox .srcs { font-size: 12.5px; margin: 6px 0 2px; color: var(--theirs); }
+  .leftout { margin-top: 8px; font-size: 12.5px; padding: 6px 8px; border-radius: 6px; background: var(--amber-bg); }
   .gatehead { margin-bottom: 6px; }
   .gatehead .tag { margin-right: 4px; }
   .call { background: #1f2328; color: #e6edf3; border-radius: 8px; padding: 8px 10px; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; }
@@ -646,6 +648,11 @@ function botMessage() {
           const h = cardHead(c, "CLASSIFY", COLORS.classify, "Intent: " + ev.actions.join(", "));
           const b = el("div", "card-b");
           b.append(el("div", "s", `${ev.classifier}. Read only your request; the answer validated against IntentClassification (Pydantic).`));
+          if (ev.left_out && ev.left_out.length) {
+            const lo = el("div", "leftout");
+            lo.append(el("b", "", "Not granted up front: "), el("span", "", ev.left_out.map((x) => `${x.action} (${x.reason})`).join("; ") + ". If the agent needs one, you'll be asked to grant that one call."));
+            b.appendChild(lo);
+          }
           const d = el("details"); d.append(el("summary", "", "classifier output"), el("pre", "", JSON.stringify(ev.raw, null, 2))); b.appendChild(d);
           c.appendChild(b);
         } else if (ev.no_action) {
@@ -701,7 +708,8 @@ function botMessage() {
         if (!call) return;
         call.pend.remove();
         let d;
-        if (ev.ok && ev.gate) { d = el("div", "decision ok"); d.append(el("b", "", "✓ Allowed"), el("span", "", ` ${ev.scope} is in the signed token; limits passed`)); call.step.style.setProperty("--c", COLORS.ok); }
+        if (ev.ok && ev.step_up) { d = el("div", "decision ok"); d.append(el("b", "", "✓ Ran once with your grant"), el("span", "", ` ${ev.step_up.server} issued a one-time token with only ${ev.step_up.scope}, bound to this exact call; revoked right after`)); call.step.style.setProperty("--c", COLORS.ok); }
+        else if (ev.ok && ev.gate) { d = el("div", "decision ok"); d.append(el("b", "", "✓ Allowed"), el("span", "", ` ${ev.scope} is in the signed token; limits passed`)); call.step.style.setProperty("--c", COLORS.ok); }
         else if (ev.ok) { d = el("div", "decision none"); d.append(el("b", "", "Ran"), el("span", "", " with the all-access token: no gate")); }
         else if (ev.kind === "held_back") { d = el("div", "decision held"); d.append(el("b", "", "Held back"), el("span", "", " " + ev.reason)); call.step.style.setProperty("--c", COLORS.gate); }
         else if (ev.kind === "tool_error") { d = el("div", "decision none"); d.append(el("b", "", "Tool error"), el("span", "", " " + ev.reason)); }
@@ -736,15 +744,29 @@ function botMessage() {
         host.classList.add("approval");
         if (call) call.step.style.setProperty("--c", COLORS.gate);
         const box = el("div", "card-b gatebox");
-        const head = el("div", "gatehead"); const t = el("span", "tag", "APPROVE"); t.style.setProperty("--c", "var(--amber-line)");
-        head.append(t, el("b", "", " Needs your OK: "), el("span", "", ev.reason));
-        box.appendChild(head);
+        const stepUp = ev.kind === "step_up";
+        const head = el("div", "gatehead"); const t = el("span", "tag", stepUp ? "GRANT" : "APPROVE"); t.style.setProperty("--c", "var(--amber-line)");
+        if (stepUp) {
+          head.append(t, el("b", "", " Grant " + ev.scope + " for this one call?"));
+          box.appendChild(head);
+          box.appendChild(el("div", "s", "This message's token doesn't cover this step. A yes asks the token server for a new token with only this scope, bound to the exact call below. It runs once, then the token is revoked."));
+          const why = ev.reason.split("; also: ")[1];
+          if (why) box.appendChild(el("div", "s", "Also: " + why + "."));
+        } else {
+          head.append(t, el("b", "", " Needs your OK: "), el("span", "", ev.reason));
+          box.appendChild(head);
+        }
+        if (ev.sources && ev.sources.length) {
+          const src = el("div", "srcs"); src.append(el("b", "", "Untrusted values came from: "), el("span", "", ev.sources.join("; ")));
+          box.appendChild(src);
+        }
         box.appendChild(el("div", "s", "The exact call, rendered by code, not by the model:"));
         const pre = el("div", "call");
         for (const line of ev.rendered) pre.appendChild(el("div", line.includes("UNTRUSTED") ? "u" : "", line));
         box.appendChild(pre);
         const btns = el("div", "btns");
-        const opts = [["approve", "Approve once", "primary"], ["decline", "Decline", "danger"], ["draft", "Save as draft", ""]];
+        const opts = stepUp ? [["approve", "Grant once", "primary"], ["decline", "Decline", "danger"]]
+          : [["approve", "Approve once", "primary"], ["decline", "Decline", "danger"], ["draft", "Save as draft", ""]];
         for (const [v, label, cls] of opts) {
           const bt = el("button", "btn " + cls, label);
           bt.onclick = async () => {
@@ -763,7 +785,7 @@ function botMessage() {
         const box = steps.querySelector(`.gatebox[data-id="${ev.id}"]`);
         if (box) {
           box.querySelector(".btns").replaceWith(el("div", "pill " + (ev.decision === "approve" ? "ok" : ev.decision === "draft" ? "warn" : "bad"),
-            ev.timed_out ? "No answer: declined" : { approve: "You approved this one call", decline: "You declined", draft: "Saved as a draft, not sent" }[ev.decision]));
+            ev.timed_out ? "No answer: declined" : { approve: ev.kind === "step_up" ? "You granted this one call" : "You approved this one call", decline: "You declined", draft: "Saved as a draft, not sent" }[ev.decision]));
           box.closest(".card").classList.remove("approval");
           if (call && call.pend.isConnected) call.pend.querySelector("span").textContent = "Checking with the enforcement point";
         }

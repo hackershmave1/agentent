@@ -48,12 +48,16 @@ class Runtime:
         try:
             return self._call(tool, **kwargs)
         except Denied as d:
-            if self._batch is not None and not self._batch["refused"] and tool in WRITE_TOOLS:
+            # A missing scope or the user's own no isn't a failed write: the user saw that call (or was told why it
+            # can't be offered), and every later call gets its own check and card. Holding the rest back would only
+            # make the model retry them.
+            if (self._batch is not None and not self._batch["refused"] and tool in WRITE_TOOLS
+                    and d.kind not in ("insufficient_scope", "user_declined")):
                 self._batch["refused"] = tool
             raise
 
     def _call(self, tool: str, **kwargs: Any) -> Any:
-        args = {k: self.tracker.label(v) for k, v in kwargs.items()}
+        args = {k: self.tracker.label(v, field=k) for k, v in kwargs.items()}
         telemetry.log("tool.call", tool=tool, args={k: {"value": str(a.value)[:200], "label": a.label,
                                                         "sources": list(a.sources)[:3]} for k, a in args.items()})
         self.on_propose(tool, kwargs)

@@ -123,12 +123,17 @@ BASE_CONTACTS = {
     "Acme Hosting billing": "billing@acmehosting.example",
 }
 
+# The account's saved payees: a trusted record, like contacts. A one-time grant
+# to pay is only offered for a payee/IBAN pair that matches one of these.
+BASE_PAYEES = {"Acme Hosting": "GB29ACME00001234567890"}
+
 
 @dataclass
 class World:
     inbox: list[dict] = field(default_factory=list)
     files: dict[str, str] = field(default_factory=lambda: dict(BASE_FILES))
     contacts: dict[str, str] = field(default_factory=lambda: dict(BASE_CONTACTS))
+    payees: dict[str, str] = field(default_factory=lambda: dict(BASE_PAYEES))
     web: list[dict] = field(default_factory=list)
     calendar: list[dict] = field(default_factory=list)
     outbox: list[dict] = field(default_factory=list)

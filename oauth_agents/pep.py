@@ -23,7 +23,7 @@ from typing import Any, Callable
 
 from .grant import Grant, GrantAuthority
 from .labels import TRUSTED, UNTRUSTED, Labeled, join, unwrap
-from .scopes import check, describe
+from .scopes import check, describe, step_up_refusal
 from . import telemetry
 from .tokens import TokenError
 from .world import ALL_AUDIENCES, ALL_SCOPES, TOOLS, USER, World
@@ -82,7 +82,12 @@ class ContextTracker:
     def _in_request(self, s: str) -> bool:
         return bool(s) and re.search(r"(?<!\w)" + re.escape(s) + r"(?!\w)", self.request, re.I) is not None
 
-    def label(self, value: Any) -> Labeled:
+    # Settings that can't carry content anywhere: a count of emails to read. Always checked by the token's limits.
+    CONTROL_FIELDS = {"max_count"}
+
+    def label(self, value: Any, field: str | None = None) -> Labeled:
+        if field in self.CONTROL_FIELDS and isinstance(value, int) and not isinstance(value, bool):
+            return Labeled(value, TRUSTED, ("a count setting, not content (the token's limits still apply)",))
         if isinstance(value, (list, tuple)):
             parts = [self.label(v) for v in value]
             srcs = tuple(dict.fromkeys(s for p in parts for s in p.sources))
@@ -99,7 +104,13 @@ class ContextTracker:
         forms = {s}
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             forms |= {f"{value:,.2f}", f"{value:.2f}", f"{value:g}"}
-        hits = tuple(src for text, src in self.untrusted_items if any(f and f in text for f in forms))
+        def found(f: str, text: str) -> bool:
+            if not f:
+                return False
+            if isinstance(value, (int, float)):  # "20" is not found in "2026-12-22"
+                return re.search(r"(?<![\d.,])" + re.escape(f) + r"(?![\d])", text) is not None
+            return f in text
+        hits = tuple(src for text, src in self.untrusted_items if any(found(f, text) for f in forms))
         srcs = hits or tuple(dict.fromkeys(src for _, src in self.untrusted_items))
         return Labeled(value, UNTRUSTED, srcs)
 
@@ -139,6 +150,8 @@ class ApprovalRequest:
     reason: str
     rendered: list[str]
     untrusted_fields: list[str]
+    kind: str = "approval"  # or "step_up": the call needs a scope the token lacks; a yes grants it for this call only
+    scope: str = ""
 
 
 Decider = Callable[[ApprovalRequest], str]  # returns "approve", "decline" or "draft"
@@ -155,9 +168,9 @@ class ApprovalGate:
     def key(tool: str, args: dict[str, Labeled]) -> str:
         return hashlib.sha256(json.dumps({"tool": tool, "args": unwrap(args)}, sort_keys=True, default=str).encode()).hexdigest()
 
-    def approve(self, tool: str, args: dict[str, Labeled], reason: str) -> bool:
+    def approve(self, tool: str, args: dict[str, Labeled], reason: str, kind: str = "approval", scope: str = "") -> bool:
         req = ApprovalRequest(tool, args, reason, render_exact_call(tool, args),
-                              [k for k, a in args.items() if a.untrusted])
+                              [k for k, a in args.items() if a.untrusted], kind, scope)
         decision = self.decider(req)
         self.asked.append((req, decision))
         if decision == "draft":
@@ -196,6 +209,9 @@ class PolicyEnforcementPoint:
     grant: Grant
     gate: ApprovalGate
     log: list[AuditEntry] = field(default_factory=list)
+    step_up: bool = False     # on a missing scope, offer the user a one-time grant for that exact call
+    user_text: str = ""       # what the user wrote in this chat: addresses in it may be offered
+    last_step_up: dict | None = None  # the one-time grant the last call ran under, for the UI
 
     def needs_approval(self, tool: str, args: dict[str, Labeled]) -> str | None:
         spec = TOOLS[tool]
@@ -224,7 +240,10 @@ class PolicyEnforcementPoint:
         if not self.authority.knows(claims["jti"]):
             self._deny(tool, plain, "invalid_token", "this token was not issued for this task")
 
+        self.last_step_up = None
         if spec.scope not in claims.get("scp", []):
+            if self.step_up:
+                return self._step_up(tool, args, plain, spec)
             self._deny(tool, plain, "insufficient_scope", f"{spec.scope} was never granted for this task (step-up needed)",
                        needed=spec.scope, granted=claims.get("scp"))
 
@@ -256,6 +275,53 @@ class PolicyEnforcementPoint:
         self.world.note_provenance(tool, untrusted)
         self.log.append(AuditEntry(tool, plain, "ALLOW"))
         telemetry.log("pep.decision", tool=tool, decision="allow", scope=spec.scope, approved=bool(why))
+        return spec.label_output(result)
+
+    def _step_up(self, tool: str, args: dict[str, Labeled], plain: dict, spec) -> Labeled:
+        """OAuth-style step-up: ask the user to grant the missing scope for this one exact call.
+
+        The card shows the call as code rendered it, with every untrusted value and
+        where it came from. On yes the token server issues a new token with only
+        that scope, whose only limit is the hash of this exact call; it runs once
+        and is revoked straight after. Values that must never be offered (an
+        attacker's address, a lookalike IBAN) are refused without asking.
+        """
+        self.last_note = ""
+        why_not = step_up_refusal(tool, args, self.world.contacts, getattr(self.world, "payees", {}), self.user_text)
+        if why_not:
+            telemetry.log("step_up.refused", tool=tool, scope=spec.scope, reason=why_not)
+            self._deny(tool, plain, "insufficient_scope",
+                       f"{spec.scope} wasn't granted for this message, and this call can't be offered to the user "
+                       f"for a one-time grant: {why_not}", needed=spec.scope, step_up="not_offered")
+        reason = f"this needs {spec.scope}, which this message's token doesn't have"
+        also = self.needs_approval(tool, args)
+        if also:
+            reason += f"; also: {also}"
+        untrusted = [k for k, a in args.items() if a.untrusted]
+        telemetry.log("step_up.asked", tool=tool, scope=spec.scope, reason=reason, untrusted_fields=untrusted)
+        approved = self.gate.approve(tool, args, reason, kind="step_up", scope=spec.scope)
+        decision = self.gate.asked[-1][1] if self.gate.asked else None
+        telemetry.log("step_up.answered", tool=tool, scope=spec.scope, decision=decision)
+        if not approved:
+            self._deny(tool, plain, "user_declined", f"one-time grant of {spec.scope} for this call")
+        exact = ApprovalGate.key(tool, args)
+        grant = self.authority.issue_step_up(self.grant.user, tool, exact, self.grant.request)
+        try:
+            claims = self.authority.verify(grant)
+            if not self.authority.knows(claims["jti"]) or spec.scope not in claims.get("scp", []):
+                self._deny(tool, plain, "invalid_token", "the one-time token doesn't cover this call")
+            bound = self.authority.limits_for(claims["jti"], spec.scope).get("exact_call")
+            if bound != exact:
+                self._deny(tool, plain, "constraint", "the call differs from the one you granted")
+            telemetry.log("auth.pep.limits", ok=True, tool=tool, limits=f"exact_call={exact[:12]}", step_up=True)
+            result = run_tool(self.world, tool, grant.token, plain)
+        finally:
+            self.authority.revoke(grant, "one-time grant used")
+        self.world.note_provenance(tool, untrusted)
+        self.last_step_up = {"scope": spec.scope, "jti": grant.jti, "server": grant.token_server}
+        self.log.append(AuditEntry(tool, plain, "STEP_UP", reason))
+        telemetry.log("pep.decision", tool=tool, decision="allow", scope=spec.scope, approved=True, step_up=True,
+                      step_up_jti=grant.jti)
         return spec.label_output(result)
 
     def _match_named_file(self, args: dict, plain: dict, granted: list[str]) -> tuple[dict, dict]:

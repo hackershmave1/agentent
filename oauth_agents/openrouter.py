@@ -69,7 +69,8 @@ def model_supports_tools(model: str) -> bool | None:
 
 
 class _Caller:
-    def __init__(self, model: str, transport: Transport | None = None):
+    def __init__(self, model: str, transport: Transport | None = None, role: str = "agent"):
+        self.role = role  # "agent" or "classifier": they have different slow thresholds
         if not model:
             raise OpenRouterError("pass --model with an OpenRouter model id, such as vendor/model-name")
         self.model = model
@@ -97,7 +98,7 @@ class _Caller:
         choice = (resp.get("choices") or [{}])[0]
         usage = resp.get("usage") or {}
         ms = round((time.time() - t0) * 1000)
-        telemetry.log("model.call", ok=True, **base, served_by=served, ms=ms, slow=ms > telemetry.SLOW_MS,
+        telemetry.log("model.call", ok=True, **base, served_by=served, ms=ms, role=self.role, slow=ms > (telemetry.SLOW_CLASSIFIER_MS if self.role == "classifier" else telemetry.SLOW_MS),
                       stop_reason=choice.get("finish_reason"),
                       tool_calls=[c["function"]["name"] for c in (choice.get("message") or {}).get("tool_calls") or []],
                       input_tokens=usage.get("prompt_tokens"), output_tokens=usage.get("completion_tokens"))
@@ -166,7 +167,7 @@ class OpenRouterClassifier:
     """The intent classifier over OpenRouter: structured output, sees only the request."""
 
     def __init__(self, model: str, transport: Transport | None = None):
-        self.caller = _Caller(model, transport)
+        self.caller = _Caller(model, transport, role="classifier")
         self.name = f"classifier over OpenRouter ({model})"
         self.raw: dict = {}
 
