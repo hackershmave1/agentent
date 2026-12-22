@@ -160,7 +160,7 @@ class ChatTurn:
             name = type(e).__name__
             msg = str(e)
             if name in ("AuthenticationError", "PermissionDeniedError") or "authentication" in msg.lower():
-                msg = "No working Claude credentials. Run `ant auth login` (or set ANTHROPIC_API_KEY) and restart the chat app."
+                msg = "The model provider rejected the key. Check ANTHROPIC_API_KEY (or OPENROUTER_API_KEY) in .env, then restart the chat app."
             self.emit({"type": "error", "message": msg, "kind": name, "detail": traceback.format_exc(limit=3)})
         finally:
             self.emit({"type": "end"})

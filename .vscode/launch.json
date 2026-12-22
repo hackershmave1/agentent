@@ -2,7 +2,7 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Debug one scenario (scripted agent)",
+      "name": "Debug one scenario (real stack from .env)",
       "type": "debugpy",
       "request": "launch",
       "program": "${workspaceFolder}/run_demo.py",
@@ -13,13 +13,15 @@
       "console": "integratedTerminal"
     },
     {
-      "name": "Debug one scenario (real Claude)",
+      "name": "Debug one scenario (scripted stand-in)",
       "type": "debugpy",
       "request": "launch",
       "program": "${workspaceFolder}/run_demo.py",
       "args": [
         "--agent",
-        "claude",
+        "scripted",
+        "--token-server",
+        "local",
         "--scenario",
         "${input:scenario}"
       ],
@@ -38,6 +40,14 @@
         "--scenario",
         "${input:scenario}"
       ],
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Debug the chat UI (real stack from .env)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/chat_ui.py",
+      "args": [],
       "console": "integratedTerminal"
     }
   ],

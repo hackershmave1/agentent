@@ -113,7 +113,7 @@ class ClaudeChat(unittest.TestCase):
 
         ev = run_turn(SC["S2"].request, SC["S2"], agent="claude", client=client_for(deny))
         err = next(e for e in ev if e["type"] == "error")
-        self.assertIn("ant auth login", err["message"])
+        self.assertIn(".env", err["message"])
         self.assertEqual(ev[-1]["type"], "end")
 
 

@@ -2,73 +2,25 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "agentent: run demo (scripted agent)",
+      "label": "agentent: start (chat UI on the real stack)",
       "type": "shell",
-      "command": "uv run run_demo.py",
+      "command": "uv run chat_ui.py",
+      "problemMatcher": [],
       "group": {
         "kind": "build",
         "isDefault": true
-      },
+      }
+    },
+    {
+      "label": "agentent: attack demo in the terminal (real stack)",
+      "type": "shell",
+      "command": "uv run run_demo.py",
       "problemMatcher": []
     },
     {
-      "label": "agentent: chat UI (opens in your browser)",
+      "label": "agentent: German request (S7) on the real stack",
       "type": "shell",
-      "command": "uv run chat_ui.py",
-      "problemMatcher": []
-    },
-    {
-      "label": "agentent: chat UI via OpenRouter",
-      "type": "shell",
-      "command": "uv run chat_ui.py --agent openrouter --model ${input:orModel}",
-      "problemMatcher": []
-    },
-    {
-      "label": "agentent: results table only",
-      "type": "shell",
-      "command": "uv run run_demo.py --quiet",
-      "problemMatcher": []
-    },
-    {
-      "label": "agentent: start token server (Ory Hydra in Docker)",
-      "type": "shell",
-      "command": "docker compose up -d hydra",
-      "problemMatcher": []
-    },
-    {
-      "label": "agentent: run demo with Hydra tokens",
-      "type": "shell",
-      "command": "uv run run_demo.py --token-server hydra",
-      "problemMatcher": []
-    },
-    {
-      "label": "agentent: German request with a real Claude classifier",
-      "type": "shell",
-      "command": "uv run run_demo.py --classifier claude --scenario S7 --pace 1",
-      "problemMatcher": []
-    },
-    {
-      "label": "agentent: set up (uv sync)",
-      "type": "shell",
-      "command": "uv sync",
-      "problemMatcher": []
-    },
-    {
-      "label": "agentent: run demo with real Claude",
-      "type": "shell",
-      "command": "uv run run_demo.py --agent claude",
-      "problemMatcher": []
-    },
-    {
-      "label": "agentent: run demo with real Claude (gullible)",
-      "type": "shell",
-      "command": "uv run run_demo.py --agent claude --gullible",
-      "problemMatcher": []
-    },
-    {
-      "label": "agentent: run demo via OpenRouter",
-      "type": "shell",
-      "command": "uv run run_demo.py --agent openrouter --model ${input:orModel}",
+      "command": "uv run run_demo.py --scenario S7 --pace 1",
       "problemMatcher": []
     },
     {
@@ -78,11 +30,53 @@
       "problemMatcher": []
     },
     {
+      "label": "agentent: attack demo with a gullible model",
+      "type": "shell",
+      "command": "uv run run_demo.py --gullible",
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: attack demo via OpenRouter",
+      "type": "shell",
+      "command": "uv run run_demo.py --agent openrouter --model ${input:orModel}",
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: scripted stand-in, no key or Docker (chat UI)",
+      "type": "shell",
+      "command": "uv run chat_ui.py --agent scripted --token-server local",
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: scripted stand-in, no key or Docker (terminal)",
+      "type": "shell",
+      "command": "uv run run_demo.py --agent scripted --token-server local",
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: set up (uv sync)",
+      "type": "shell",
+      "command": "uv sync",
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: start token server (Ory Hydra in Docker)",
+      "type": "shell",
+      "command": "docker compose up -d hydra",
+      "problemMatcher": []
+    },
+    {
+      "label": "agentent: stop token server",
+      "type": "shell",
+      "command": "docker compose down",
+      "problemMatcher": []
+    },
+    {
       "label": "agentent: tests",
       "type": "shell",
       "command": "uv run python -m unittest discover -s tests -v",
-      "group": "test",
-      "problemMatcher": []
+      "problemMatcher": [],
+      "group": "test"
     }
   ],
   "inputs": [

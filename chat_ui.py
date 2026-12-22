@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """A local chat UI for the framework: type a request, watch every step happen.
 
-    uv run chat_ui.py                       # http://127.0.0.1:8765
-    uv run chat_ui.py --agent claude        # force the real Claude agent
-    uv run chat_ui.py --token-server hydra  # require Ory Hydra (docker compose up -d hydra)
+    uv run chat_ui.py                       # the real stack, on http://127.0.0.1:8765
 
-The agent picks itself: Claude if Claude credentials are set up (`ant auth login`
-or ANTHROPIC_API_KEY), else OpenRouter if OPENROUTER_API_KEY and --model are set,
-else the scripted agent, which the UI labels as a script. The token server is
-Ory Hydra when it's running, else the in-process signer.
+By default it runs the real solution: keys and models from .env (copy
+.env.example), the real model as the intent classifier and as the agent, and
+Ory Hydra in Docker as the token server, started with docker compose if it
+isn't running. It stops with a clear message if something is missing; it never
+falls back to the scripted stand-in on its own.
+
+    uv run chat_ui.py --agent scripted --token-server local   # stand-in script, no key, no Docker
 
 Standard library HTTP server, bound to 127.0.0.1 only. It's a demo: no auth.
 """
@@ -24,10 +25,9 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from oauth_agents import config
 from oauth_agents.scenarios import SCENARIOS
-from oauth_agents.session import ChatTurn, claude_available, default_mailbox, openrouter_available
-from oauth_agents.tokens import HydraTokenServer, LocalTokenServer, TokenError
-from oauth_agents.world import ALL_AUDIENCES, ALL_SCOPES
+from oauth_agents.session import ChatTurn, default_mailbox
 
 UI = Path(__file__).with_name("ui") / "index.html"
 TURNS: dict[str, "Turn"] = {}
@@ -54,16 +54,6 @@ class Turn:
             if len(self.events) <= seq:
                 self.cond.wait(timeout)
             return self.events[seq:]
-
-
-def pick_token_server(choice: str):
-    if choice in ("auto", "hydra"):
-        try:
-            return HydraTokenServer(ALL_SCOPES, ALL_AUDIENCES)
-        except TokenError:
-            if choice == "hydra":
-                raise
-    return LocalTokenServer(ALL_SCOPES, ALL_AUDIENCES)
 
 
 def scenario_json(sc) -> dict:
@@ -160,6 +150,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": f"{agent} isn't set up on this machine"}, HTTPStatus.BAD_REQUEST)
             chat = ChatTurn(prompt=prompt, emit=lambda e: None, token_server=APP["server"], scenario=sc,
                             agent=agent, model=APP["model"] if agent != "scripted" else None,
+                            classifier_model=APP["classifier_model"] if agent != "scripted" else None,
                             protected=bool(body.get("protected", True)),
                             pace=APP["pace"] if agent == "scripted" else 0.0)
             turn = Turn(chat)
@@ -184,42 +175,37 @@ APP: dict = {}
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--agent", choices=["auto", "claude", "openrouter", "scripted"], default="auto")
-    ap.add_argument("--model", default=None, help="agent model id (a Claude id, or an OpenRouter vendor/model id)")
-    ap.add_argument("--token-server", choices=["auto", "hydra", "local"], default="auto")
+    ap.add_argument("--agent", choices=["auto", "claude", "openrouter", "scripted"], default="auto",
+                    help="auto (default): the provider set up in .env; scripted: the stand-in script, no model")
+    ap.add_argument("--model", default=None, help="agent model id; default AGENTENT_MODEL from .env")
+    ap.add_argument("--classifier-model", default=None, help="classifier model id; default AGENTENT_CLASSIFIER_MODEL")
+    ap.add_argument("--token-server", choices=["hydra", "local"], default="hydra",
+                    help="hydra (default): Ory Hydra in Docker, started if needed; local: in-process signer")
     ap.add_argument("--pace", type=float, default=0.8, help="seconds per step for the scripted agent (default 0.8)")
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
 
-    available = ["scripted"]
-    if claude_available():
-        available.insert(0, "claude")
-    if openrouter_available() and args.model and "/" in args.model:
-        available.insert(len(available) - 1, "openrouter")
-    agent = args.agent
-    if agent == "auto":
-        agent = available[0]
-    elif agent not in available:
-        raise SystemExit(f"--agent {agent} isn't set up: " + {
-            "claude": "run `ant auth login` or set ANTHROPIC_API_KEY",
-            "openrouter": "set OPENROUTER_API_KEY and pass --model vendor/model-name"}[agent])
-    model = args.model
-    if agent == "claude" and not model:
-        from oauth_agents.llm import DEFAULT_MODEL
-        model = DEFAULT_MODEL
+    config.load_env()
+    if args.agent == "scripted":
+        agent, model, cmodel = "scripted", None, None
+        available = ["scripted"]
+    else:
+        prov = config.provider(None if args.agent == "auto" else args.agent, args.model, args.classifier_model)
+        agent, model, cmodel = prov.name, prov.model, prov.classifier_model
+        available = [agent, "scripted"]
     labels = {"claude": f"Claude ({model})", "openrouter": f"OpenRouter ({model})",
               "scripted": "Scripted agent (no model: a script that obeys every injection)"}
-    try:
-        server = pick_token_server(args.token_server)
-    except TokenError as e:
-        raise SystemExit(str(e))
-    APP.update(agent=agent, agent_label=labels[agent], model=model, available=available, server=server, pace=args.pace)
+    server = config.token_server(args.token_server)
+    APP.update(agent=agent, agent_label=labels[agent], model=model, classifier_model=cmodel,
+               available=available, server=server, pace=args.pace)
 
     httpd = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     httpd.daemon_threads = True
     url = f"http://127.0.0.1:{args.port}"
     print(f"agentent chat on {url}")
     print(f"  agent: {labels[agent]}")
+    if cmodel:
+        print(f"  classifier: {cmodel}")
     print(f"  token server: {server.name}")
     print("  Ctrl+C to stop")
     if not args.no_browser:

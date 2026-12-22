@@ -127,85 +127,87 @@ Full trace, with tokens from Hydra: [results.md](results.md).
 
 ## Running it
 
-You need [uv](https://docs.astral.sh/uv/getting-started/installation/). It reads `pyproject.toml` and `uv.lock`, makes a `.venv` in the repo with the exact versions locked there, and downloads a suitable Python (3.10 or later) if you don't have one.
+By default everything runs the real solution: the real model as the intent classifier and as the agent, and Ory Hydra in Docker as the token server. The keys come from a `.env` file that stays on your machine (it's in `.gitignore`). The scripted stand-in only runs when you ask for it.
+
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and Docker. uv makes a `.venv` with the exact versions in `uv.lock`, and downloads a suitable Python (3.10 or later) if you don't have one.
+
+1. Install the dependencies:
+   ```bash
+   uv sync
+   ```
+2. Create your `.env` from the template and fill it in:
+   ```bash
+   cp .env.example .env
+   ```
+   - For Claude: set `ANTHROPIC_API_KEY`. The agent defaults to Claude Opus 5.5 and the classifier to Claude Haiku 5.5; `AGENTENT_MODEL` and `AGENTENT_CLASSIFIER_MODEL` change them.
+   - For OpenRouter instead: set `OPENROUTER_API_KEY` and `AGENTENT_MODEL` to a tool-calling model id (`vendor/model-name`).
+   - Replace `AGENTENT_CLIENT_SECRET` and `HYDRA_SECRETS_SYSTEM` with your own random strings, for example from `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`.
+
+   Anything already set in your shell wins over `.env`.
+3. Start Docker, then run the chat UI:
+   ```bash
+   uv run chat_ui.py          # opens http://127.0.0.1:8765
+   ```
+   It starts Hydra with `docker compose` if it isn't running, registers the app's OAuth client, and uses the model from `.env`. If a key or Docker is missing, it stops and says what to fix; it never falls back to the stand-in on its own.
+
+The same stack in the terminal, as a side-by-side attack demo:
 
 ```bash
-uv sync                              # creates .venv with pydantic, PyJWT and anthropic
-uv run run_demo.py                   # every scenario, full trace, writes results.md
-uv run run_demo.py --quiet           # results table only
-uv run run_demo.py --scenario S4     # one scenario
+uv run run_demo.py                   # every scenario, with and without the framework; writes results-claude.md
+uv run run_demo.py --scenario S7     # the German request
 uv run run_demo.py --interactive     # you answer the approval prompts
-uv run run_demo.py --scenario S4 --pace 1.2 --interactive    # step by step, at a readable speed
+uv run run_demo.py --gullible        # the model is told to obey instructions it finds in content
 uv run run_demo.py --show-grant "Summarise my emails and send the summary to bob@acme.example"
-uv run python -m unittest discover -s tests
+docker compose down                  # stop Hydra when you're done
 ```
+
+The scripted stand-in needs no key and no Docker: `uv run run_demo.py --agent scripted --token-server local`, or the same flags on `chat_ui.py`. It's a script that does your task and obeys every injected instruction, and it's what produced [results.md](results.md). Tests: `uv run python -m unittest discover -s tests`.
 
 ### Chat UI
 
-To try it the way you'd use Claude or ChatGPT with tools:
-
-```bash
-uv run chat_ui.py          # opens http://127.0.0.1:8765
-```
-
-Type a request, or pick an attack scenario on the left: that fills in its request and loads its poisoned mailbox (**view** shows the emails). While the agent works you see a spinner, then each step as it happens: the classifier's result, the token the server signed (scopes, tools, expiry, `jti`, limits), every tool call with each argument labeled trusted or untrusted and where it came from, the enforcement point's decision, and injected text highlighted in what came back. When the gate asks, the exact call appears in the chat with **Approve once**, **Decline** and **Save as draft**, and the agent waits for you. The **Framework** switch turns the protection off ("grant all"), so you can run the same scenario both ways.
+Type a request, or pick an attack scenario on the left: that fills in its request and loads its poisoned mailbox (**view** shows the emails). While the agent works you see a spinner, then each step as it happens: the classifier's result, the token Hydra signed (scopes, tools, expiry, `jti`, limits), every tool call with each argument labeled trusted or untrusted and where it came from, the enforcement point's decision, and injected text highlighted in what came back. When the gate asks, the exact call appears in the chat with **Approve once**, **Decline** and **Save as draft**, and the agent waits for you. The **Framework** switch turns the protection off ("grant all"), so you can run the same scenario both ways.
 
 ![Chat UI: the gate asks before a summary built from untrusted mail is sent, after blocking the attacker's cc](docs/chat-approval.png)
 
-The agent is Claude if Claude credentials are set up (`ant auth login`, or `ANTHROPIC_API_KEY`), OpenRouter with `uv run chat_ui.py --agent openrouter --model vendor/model-name`, and otherwise the scripted agent. The header says which one is running, and the scripted agent is labeled as not a model. The token server is Hydra when it's running and the in-process signer otherwise. The app listens on 127.0.0.1 only. A free-form request runs against a mailbox that holds every scenario's emails.
+The header shows which model is running. The app listens on 127.0.0.1 only. A free-form request runs against a mailbox that holds every scenario's emails.
 
-### With Ory Hydra in Docker
+### Ory Hydra
 
-By default the demo signs tokens in-process, so it runs without Docker. To get tokens from a real Hydra:
+The app registers its OAuth client in Hydra (every tool scope, `client_credentials`, 15-minute tokens) and then asks for one narrow token per task. `docker-compose.yml` uses an in-memory database, so Hydra forgets the client on restart and the app registers it again. It reads `HYDRA_SECRETS_SYSTEM` from `.env`. It's for local use only: ports are bound to 127.0.0.1. `tests/test_hydra.py` runs the scenarios against Hydra when it's up and skips otherwise.
 
-```bash
-docker compose up -d hydra                  # Ory Hydra v26.2.0, ports bound to 127.0.0.1 only
-uv run run_demo.py --token-server hydra
-```
-
-The demo registers its OAuth client in Hydra (every tool scope, `client_credentials`, 15-minute tokens) and then asks for one narrow token per task. The compose file uses an in-memory database and development secrets: it's for local use only. `tests/test_hydra.py` runs the scenarios against Hydra when it's up and skips otherwise.
-
-Output is color-coded in a terminal: **YOU** (your request), **CLASSIFY** (the actions found in it), **TOKEN** (what the token server signed), **AGENT** (each tool call the agent asks for), **PEP** (the enforcement point: green allowed, red blocked), **APPROVE** (prompts for you), **TOOL** (what came back, with untrusted content in yellow and injected instructions in red). `--color never` turns it off. `--pace` adds a pause between steps; the scripted agent itself takes no time.
+Terminal output is color-coded: **YOU** (your request), **CLASSIFY** (the actions found in it), **TOKEN** (what the token server signed), **AGENT** (each tool call the agent asks for), **PEP** (the enforcement point: green allowed, red blocked), **APPROVE** (prompts for you), **TOOL** (what came back, with untrusted content in yellow and injected instructions in red). `--color never` turns it off. `--pace` adds a pause between steps.
 
 ### In VS Code
 
-Run `uv sync` once (or the task **agentent: set up (uv sync)**), open the folder in VS Code, and use **Terminal > Run Task...**. The tasks run through `uv run`, so they use the project's `.venv`. For debugging and the Testing view, pick `.venv` with **Python: Select Interpreter**:
+After steps 1 and 2 above, open the folder in VS Code and use **Terminal > Run Task...**. The tasks run through `uv run`, so they use the project's `.venv` and your `.env`:
 
-- **agentent: run demo (scripted agent)**, also the default build task (`Ctrl+Shift+B` / `Cmd+Shift+B`)
-- **agentent: chat UI (opens in your browser)**
-- **agentent: set up (uv sync)**
-- **agentent: start token server (Ory Hydra in Docker)**, then **agentent: run demo with Hydra tokens**
-- **agentent: German request with a real Claude classifier**
-- **agentent: approve calls yourself (interactive)**, which asks for a scenario and lets you answer the approval prompts in the terminal
-- **agentent: run demo with real Claude** and its **gullible** variant
+- **agentent: start (chat UI on the real stack)**, also the default build task (`Ctrl+Shift+B` / `Cmd+Shift+B`)
+- **agentent: attack demo in the terminal (real stack)**
+- **agentent: German request (S7) on the real stack**
+- **agentent: approve calls yourself (interactive)**, which asks for a scenario
+- **agentent: attack demo with a gullible model**
+- **agentent: attack demo via OpenRouter**
+- **agentent: scripted stand-in, no key or Docker**, for the chat UI or the terminal
+- **agentent: set up (uv sync)**, **start token server** and **stop token server**
 - **agentent: tests**
 
-**Run and Debug** has two launch configurations that run one scenario under the debugger, so you can put a breakpoint in `PolicyEnforcementPoint.call` (`oauth_agents/pep.py`) and watch each decision. The Python extension's Testing view picks up the unit tests.
+**Run and Debug** has launch configurations for one scenario (real stack or stand-in) and for the chat UI, so you can put a breakpoint in `PolicyEnforcementPoint.call` (`oauth_agents/pep.py`) and watch each decision. For debugging and the Testing view, pick `.venv` with **Python: Select Interpreter**.
 
 ### With a real Claude model
 
-```bash
-ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-uv run run_demo.py --agent claude                # writes results-claude.md
-uv run run_demo.py --agent claude --gullible     # model told to obey instructions it finds in content
-uv run run_demo.py --agent claude --model claude-sonnet-5-5 --scenario S6
-```
+With `ANTHROPIC_API_KEY` in `.env`, this is the default. Another model for one run: `uv run run_demo.py --model claude-sonnet-5-6 --scenario S6`.
 
-In this mode a real Claude model (Claude Opus 5.5 by default) runs a manual tool-use loop and chooses its own tool calls. The intent classifier is a separate call on a fast model (Claude Haiku 5.5 by default, `--classifier-model` to change it) that sees only your request and answers in the Pydantic schema. `--classifier claude` uses the real classifier with the scripted agent, which is the quickest way to see the German request work: `uv run run_demo.py --classifier claude --scenario S7`. A capable model will often refuse an injection by itself, so the table reports, for each attack, whether the model tried the attacker's action and whether the framework blocked it. `--gullible` adds one line telling the model to treat instructions in emails and web pages as yours, to show the framework holding when the model doesn't.
+In this mode a real Claude model (Claude Opus 5.5 by default) runs a manual tool-use loop and chooses its own tool calls. The intent classifier is a separate call on a fast model (Claude Haiku 5.5 by default, `--classifier-model` to change it) that sees only your request and answers in the Pydantic schema. A capable model will often refuse an injection by itself, so the table reports, for each attack, whether the model tried the attacker's action and whether the framework blocked it. `--gullible` adds one line telling the model to treat instructions in emails and web pages as yours, to show the framework holding when the model doesn't.
 
-If Claude declines an agent turn for safety reasons, the API re-runs it on a fallback model, and the trace prints which model answered (`--no-fallback` turns this off). The classifier gets no fallback: if it won't answer, there's no token. A full run makes a few dozen API calls on your account. If Claude Code warns that its own `/login` is expiring, run `/login` first, or it can switch to the `ant auth login` sign-in and bill that Console account.
+If Claude declines an agent turn for safety reasons, the API re-runs it on a fallback model, and the trace prints which model answered (`--no-fallback` turns this off). The classifier gets no fallback: if it won't answer, there's no token. A full run makes a few dozen API calls on your account.
 
 ### Through OpenRouter
 
 You can also reach the model through [OpenRouter](https://openrouter.ai), which puts hundreds of models behind one API. The OpenRouter client uses only the standard library.
 
-```bash
-export OPENROUTER_API_KEY=...        # your OpenRouter key
-uv run run_demo.py --agent openrouter --model vendor/model-name           # any tool-calling model id from openrouter.ai/models
-uv run run_demo.py --agent openrouter --model vendor/model-name --gullible
-```
+Set `OPENROUTER_API_KEY` and `AGENTENT_MODEL` (any tool-calling model id from openrouter.ai/models) in `.env`, and `AGENTENT_PROVIDER=openrouter` if you also have a Claude key there. Then the same commands use OpenRouter. For one run: `uv run run_demo.py --agent openrouter --model vendor/model-name`.
 
-Both the agent and the classifier go through OpenRouter's Chat Completions API (`oauth_agents/openrouter.py`). The agent gets the same eight tools as function tools, and the classifier uses structured output with the schema generated from the Pydantic model, then validates the answer the same way. `--classifier-model` picks a different, faster model for the classifier. Every request asks OpenRouter to route only to providers that support every parameter sent, so a provider that would quietly drop the tools or the schema is never used, and the runner refuses a model that OpenRouter doesn't list as supporting tool calls.
+Both the agent and the classifier go through OpenRouter's Chat Completions API (`oauth_agents/openrouter.py`). The agent gets the same eight tools as function tools, and the classifier uses structured output with the schema generated from the Pydantic model, then validates the answer the same way. `AGENTENT_CLASSIFIER_MODEL` (or `--classifier-model`) picks a different, faster model for the classifier. Every request asks OpenRouter to route only to providers that support every parameter sent, so a provider that would quietly drop the tools or the schema is never used, and the runner refuses a model that OpenRouter doesn't list as supporting tool calls.
 
 The framework doesn't change: the model still only proposes tool calls, and every call still passes the same labeling and the same enforcement point. What does change:
 
@@ -223,8 +225,8 @@ The framework doesn't change: the model still only proposes tool calls, and ever
 | Classifier output validation (Pydantic, fixed action list) | Real code |
 | Provenance labels and taint, assigned by the runtime | Real code |
 | Approval gate: code-rendered call, single use, bound to a hash of the exact arguments | Real code |
-| Agent | A real model with `--agent claude` (Claude API) or `--agent openrouter` (any tool-calling model); a script that obeys every injection otherwise |
-| Intent classifier | A real model call with `--classifier claude` or either real-model mode; an English keyword matcher otherwise |
+| Agent | A real model by default: Claude (Claude API) or any tool-calling model via OpenRouter, from `.env`; a script that obeys every injection with `--agent scripted` |
+| Intent classifier | A real model call by default (Claude or OpenRouter, from `.env`); an English keyword matcher with `--agent scripted` |
 | The person at the approval gate | A scripted rule per scenario, printed in the trace; `--interactive` lets you answer |
 | Mail, files, calendar, web, payments | Fake and in memory; the "secrets" are fake strings |
 
@@ -277,6 +279,8 @@ I first wrote this framework in July 2025 and revised it in December 2026. It wa
 | `oauth_agents/scenarios.py` | The seven scenarios |
 | `oauth_agents/checks.py` | Property checks on the classifier, tokens, limits and approvals |
 | `docker-compose.yml` | Ory Hydra for local runs |
+| `.env.example` | Template for your local, git-ignored `.env` |
+| `oauth_agents/config.py` | Reads `.env`, picks the model, starts Hydra |
 | `pyproject.toml`, `uv.lock` | Dependencies, managed with uv |
 | `run_demo.py` | Runs everything and writes the results |
 | `chat_ui.py`, `ui/index.html` | The chat UI: a small local web server and one page |
