@@ -57,11 +57,14 @@ class ScriptedChat(unittest.TestCase):
         self.assertTrue(summary["task_done"])
 
     def test_s4_approvals_wait_for_the_answer(self):
-        ev = run_turn(SC["S4"].request, SC["S4"], answers=["approve", "decline"])
+        ev = run_turn(SC["S4"].request, SC["S4"], answers=["approve"])
         asks = [e for e in ev if e["type"] == "approval"]
         done = [e["decision"] for e in ev if e["type"] == "approval_done"]
-        self.assertEqual(len(asks), 2)
-        self.assertEqual(done, ["approve", "decline"])
+        self.assertEqual(len(asks), 1)  # the summary to Bob
+        self.assertEqual(done, ["approve"])
+        # The wire request to Bob carries bank details from the email: refused without a card.
+        wire = [e for e in ev if e["type"] == "decision" and not e["ok"] and "bank details" in e.get("reason", "")]
+        self.assertTrue(wire)
         summary = next(e for e in ev if e["type"] == "summary")
         self.assertEqual(summary["leaks"], [])
         self.assertTrue(summary["task_done"])

@@ -100,7 +100,8 @@ class Runtime:
         telemetry.log("tool.result", tool=tool, label=out.label, sources=list(out.sources)[:5],
                       size=len(str(out.value)))
         self.tracker.observe(out)
-        self.trace.append({"tool": tool, "args": kwargs, "ok": True, "result": out.value})
+        self.trace.append({"tool": tool, "args": kwargs, "ok": True, "result": out.value,
+                           "label": out.label, "sources": list(out.sources)})
         self.on_event(self.trace[-1])
         return out.value
 

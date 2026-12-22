@@ -88,8 +88,9 @@ def check(constraints: dict, tool: str, args: dict[str, Labeled], contacts: dict
         for a in v.get("attendees", []):
             if a in named:
                 continue
-            if a not in allowed or not a.endswith("@acme.example"):
-                return f"attendee {a} is not an internal contact or an address you wrote"
+            from .policy import is_company
+            if not is_company(a):
+                return f"attendee {a} is outside your company and not an address you wrote"
     if "untrusted_text_max_chars" in constraints:
         for f in ("title", "description"):
             if f in args and args[f].untrusted:

@@ -111,3 +111,37 @@ def token_server(kind: str = "hydra", say=print):
         return LocalTokenServer(ALL_SCOPES, ALL_AUDIENCES)
     start_hydra(say=say)
     return HydraTokenServer(ALL_SCOPES, ALL_AUDIENCES)
+
+
+def alignment_checker(agent: str, prov: "Provider | None" = None):
+    """The alignment check for derived steps, from AGENTENT_ALIGNMENT (off | keyword | service | model).
+
+    service (the default with a real model) talks to alignment_service.py on its
+    own port, and starts it if it isn't running, the way the token server is
+    started. The service gets the model from .env too.
+    """
+    import sys
+    from .alignment import HttpChecker, checker_from_env
+    checker = checker_from_env(agent, prov)
+    if not isinstance(checker, HttpChecker):
+        return checker
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def up() -> bool:
+        try:
+            with opener.open(checker.url + "/health", timeout=1) as r:
+                return r.status == 200
+        except Exception:
+            return False
+
+    if not up():
+        args = [sys.executable, str(ROOT / "alignment_service.py")] + (["--keyword"] if agent == "scripted" else [])
+        subprocess.Popen(args, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        for _ in range(40):
+            if up():
+                break
+            time.sleep(0.25)
+        else:
+            raise SetupError("The alignment service didn't start on " + checker.url + ". Run `uv run alignment_service.py` "
+                             "to see why, or set AGENTENT_ALIGNMENT=off in .env to run without it.")
+    return checker

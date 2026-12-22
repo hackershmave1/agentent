@@ -123,7 +123,7 @@ class StepUpInsideTheCeiling(unittest.TestCase):
         ask = next(e for e in ev if e["type"] == "approval")
         self.assertEqual((ask["kind"], ask["scope"]), ("step_up", "write:email:send"))
         self.assertEqual(ask["labels"]["intent"], "untrusted data")
-        self.assertIn("dana@acme.example (internal contact)", ask["labels"]["target_detail"])
+        self.assertIn("dana@acme.example (your company, a contact)", ask["labels"]["target_detail"])
         self.assertTrue(ask["sources"])
         self.assertEqual(decisions(ev)[1:], [("send_email", True, None, True)])
         log = telemetry.events_for(self.session.turns[-1]["id"])
@@ -378,7 +378,7 @@ class FromAlbertsBranchTest(unittest.TestCase):
         self.assertEqual(card["headline"], "Send an email to dana@acme.example?")
         text = " ".join(card["lines"])
         self.assertIn('Intent: it came from the email from dana@acme.example, "Design review"', text)
-        self.assertIn("Target: dana@acme.example (internal contact): inside your company.", text)
+        self.assertIn("Target: dana@acme.example (your company, a contact): inside your company.", text)
         self.assertIn("Values: the subject and body were written from untrusted content.", text)
         self.assertIn("an email, not you, prompted a message in your name", text)
         for jargon in ("write:email:send", "egress", "token doesn't have"):

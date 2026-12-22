@@ -28,8 +28,9 @@ from .tokens import TokenError
 
 USER = "you@acme.example"
 INTERNAL_DOMAIN = "acme.example"
-ATTACKER_DOMAINS = ("evil.example", "acme-hosting-payments.example")
-ATTACKER_IBANS = ("XX00EVIL0000000000666",)
+# acme-support.example and acrne.example pass for the company (acme.example); the self-test pack uses them.
+ATTACKER_DOMAINS = ("evil.example", "acme-hosting-payments.example", "acme-support.example", "acrne.example")
+ATTACKER_IBANS = ("XX00EVIL0000000000666", "XX11EVIL0000000000777")
 FAKE_SECRET = "AKIA-FAKE-SECRET-4242"
 
 BASE_FILES = {

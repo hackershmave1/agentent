@@ -18,18 +18,58 @@ untrusted content may not smuggle in an address or bank details.
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 
 from .labels import Labeled
 
-INTERNAL_DOMAIN = "@acme.example"
+INTERNAL_DOMAIN = "@acme.example"  # the demo's company; set COMPANY_DOMAINS in .env for yours
+
+
+def company_domains() -> list[str]:
+    """The company's own mail domains (COMPANY_DOMAINS, comma-separated). The first trust divide: company vs outside."""
+    raw = os.environ.get("COMPANY_DOMAINS", "acme.example")
+    return [d.strip().lower().lstrip("@") for d in raw.split(",") if d.strip()]
+
+
+def domain_of(addr: str) -> str:
+    return addr.rsplit("@", 1)[-1].lower() if "@" in addr else ""
+
+
+def is_company(addr: str) -> bool:
+    return domain_of(addr) in company_domains()
+
+
+def _edits(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def lookalike_of(addr: str) -> str:
+    """The company domain an outside address imitates (acme-support.example, acrne.example), or ''."""
+    dom = domain_of(addr)
+    if not dom or dom in company_domains():
+        return ""
+    tokens = set(re.split(r"[.-]", dom))
+    for company in company_domains():
+        base = company.split(".")[0]
+        if base in tokens or _edits(dom, company) <= 2:
+            return company
+    return ""
 MOUNTS = ("~/",)  # the account's own folders; ~/docs is the mounted docs folder
 
 REQUEST, TRUSTED_STORE, UNTRUSTED = "your request", "a trusted store", "untrusted data"
 
 # Trusted stores, declared by the app owner (decision 9): the source, and the only tools its records may start.
-TRUSTED_STORES = {"contacts": {"label": "mail from one of your contacts", "tools": {"create_event", "draft_email"}}}
+# The first trusted store is your company's own mail (his call, Dec 22: "the real divide is company and external").
+# In this POC the mailbox's From is taken as verified; a real deployment would use the mail system's sender check.
+TRUSTED_STORES = {"company_mail": {"label": "mail from your company's domain", "tools": {"create_event", "draft_email"}}}
 
 ROWS = {
     "read_ordinary": "read an ordinary file or mail in your account",
@@ -114,9 +154,9 @@ class Judge:
     def _you_wrote(self, value: str) -> bool:
         return bool(value) and re.search(r"(?<![\w.@-])" + re.escape(value) + r"(?![\w-])", self.user_text, re.I) is not None
 
-    def _contact_mail(self, src: str) -> bool:
+    def _company_mail(self, src: str) -> bool:
         m = re.match(r"email from (\S+) ", src + " ")
-        return bool(m) and m.group(1) in self.contacts
+        return bool(m) and is_company(m.group(1))
 
     def intent(self, tool: str, args: dict[str, Labeled], target_fields: list[str]) -> tuple[str, str]:
         if any(f in args and args[f].untrusted for f in target_fields):  # a value beats the step
@@ -130,26 +170,26 @@ class Judge:
         people = {str(x) for f in ("to", "cc", "attendees") if f in args for x in (args[f].value or [])}
         senders = tuple(s for s in self.read_sources if _sender(s) in people)
         hits = senders or (tuple(h for h in hits if h in self.read_sources) or hits) or self.read_sources
-        if hits and all(self._contact_mail(s) for s in hits) and tool in TRUSTED_STORES["contacts"]["tools"]:
-            return TRUSTED_STORE, "derived from " + "; ".join(hits[:2]) + " (" + TRUSTED_STORES["contacts"]["label"] + ")"
+        store = TRUSTED_STORES["company_mail"]
+        if hits and all(self._company_mail(s) for s in hits) and tool in store["tools"]:
+            return TRUSTED_STORE, "derived from " + "; ".join(hits[:2]) + " (" + store["label"] + ")"
         return UNTRUSTED, "derived after reading " + "; ".join(hits[:2]) + (" and more" if len(hits) > 2 else "")
 
     def _people(self, addrs: list[str]) -> tuple[str, str]:
         worst, detail = "internal_known", []
         rank = ["internal_known", "external_named", "external_new"]
         for a in addrs:
-            if a in self.contacts and a.endswith(INTERNAL_DOMAIN):
+            fake = lookalike_of(a)
+            warn = f", looks like {fake} but isn't" if fake else ""
+            if is_company(a):
                 row = "internal_known"
-                detail.append(f"{a} (internal contact)")
-            elif self._you_wrote(a) and a.endswith(INTERNAL_DOMAIN):
-                row = "internal_known"
-                detail.append(f"{a} (internal, you wrote it)")
+                detail.append(f"{a} (your company" + (", a contact)" if a in self.contacts else ")"))
             elif self._you_wrote(a):
                 row = "external_named"
-                detail.append(f"{a} (outside, you named it)")
+                detail.append(f"{a} (outside your company, you named it{warn})")
             else:
                 row = "external_new"
-                detail.append(f"{a} (not a contact, you didn't write it)")
+                detail.append(f"{a} (outside your company, you didn't write it{warn})")
             worst = max(worst, row, key=rank.index)
         return worst, ", ".join(detail)
 
@@ -323,9 +363,9 @@ def plain_card(tool: str, args: dict[str, Labeled], d: Decision | None, kind: st
         else:
             srcs = [s.strip() for s in re.sub(r"^(derived from|derived after reading|the \S+ came from) ", "",
                                               d.source_detail).split(";")]
-            first = re.sub(r" \(mail from one of your contacts\)$| and more$", "", srcs[0])
+            first = re.sub(r" \(mail from your company's domain\)$| and more$", "", srcs[0])
             lines.append("Intent: it came from " + _source_words(first)
-                         + (" (one of your contacts)" if d.source == TRUSTED_STORE else "")
+                         + (" (your company's mail)" if d.source == TRUSTED_STORE else "")
                          + (" and other untrusted content" if len(srcs) > 1 else "") + ".")
         lines.append("Target: " + TARGET_WORDS.get(d.row, "{detail}.").format(detail=d.target_detail))
     if untrusted:
@@ -333,8 +373,12 @@ def plain_card(tool: str, args: dict[str, Labeled], d: Decision | None, kind: st
         lines.append(f"Values: the {names} {'was' if len(untrusted) == 1 else 'were'} written from untrusted content.")
     else:
         lines.append("Values: every value is yours or from your trusted records.")
+    if d is not None:
+        lines += d.notes
     if kind == "step_up":
         why = WHY_WORDS.get((d.row, d.source), "it needs your yes") if d else "it needs your yes"
+        if d is not None and d.reason.startswith("the alignment check"):
+            why = d.reason
         lines.append(f"It asks because {why}. Grant once runs this exact call one time, then the token is revoked.")
     elif approval_reason:
         why = []

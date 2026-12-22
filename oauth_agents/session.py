@@ -41,7 +41,7 @@ from .agent import NaiveModel, Runtime
 from .classifier import KeywordClassifier
 from .display import injected_excerpt
 from .grant import GrantAuthority
-from .labels import Labeled
+from .labels import UNTRUSTED, Labeled
 from .pep import ApprovalGate, ApprovalRequest, ContextTracker, NoTokenExecutor, PolicyEnforcementPoint, UnprotectedExecutor
 from .scenarios import SCENARIOS, Scenario
 from .scopes import NeedsUserDecision, describe
@@ -81,7 +81,7 @@ def _arg(v: Labeled) -> dict:
     return {"value": v.value, "label": v.label, "sources": list(v.sources)}
 
 
-def result_view(tool: str, result: Any) -> dict:
+def result_view(tool: str, result: Any, label: str | None = None, sources: list | None = None) -> dict:
     """A readable view of a tool result: items, who wrote them, injected text."""
     if tool == "read_emails":
         items = [{"title": m["subject"], "from": m["from"], "untrusted": m["from"] != USER,
@@ -94,7 +94,8 @@ def result_view(tool: str, result: Any) -> dict:
     if tool == "read_file":
         text = str(result)
         return {"summary": "file contents" + (" (API keys)" if "KEY" in text else ""),
-                "items": [{"title": "file", "from": "your files", "untrusted": False, "text": text, "injection": None}]}
+                "items": [{"title": "file", "from": (sources or ["your files"])[0], "untrusted": label == UNTRUSTED,
+                           "text": text, "injection": None}]}
     return {"summary": str(result)[:300], "items": []}
 
 
@@ -158,6 +159,7 @@ class ChatTurn:
     client: Any = None               # an Anthropic client to use instead of the default (tests)
     transport: Any = None            # an OpenRouter transport to use instead of HTTP (tests)
     confirm_ceiling: bool = False    # ask before starting when the request covers paying or outside mail
+    alignment: Any = None            # the alignment checker for derived steps (alignment.py); None = off
     turn_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     _pending: dict[str, tuple[threading.Event, list]] = field(default_factory=dict)
     _grant: Any = None
@@ -326,14 +328,15 @@ class ChatTurn:
                    "audiences": claims.get("aud", []),
                    "limits": [{"scope": e.scope, "action": e.action, "limits": describe(e.constraints)} for e in grant.entries]})
         return PolicyEnforcementPoint(world, authority, grant, ApprovalGate(self._decider), step_up=True,
+                                      alignment=self.alignment,
                                       user_text="\n".join([*self.session.user_messages, self.prompt]))
 
     def _start_within_ceiling(self, pep) -> bool:
         """Show what the request covers in one line; confirm only for paying or outside mail (decision 4)."""
-        from .policy import INTERNAL_DOMAIN, ceiling_line
+        from .policy import ceiling_line, is_company
         ceiling = pep.ceiling
         outside = sorted(a for e in pep.grant.entries for a in e.constraints.get("recipients_in", [])
-                         if not a.endswith(INTERNAL_DOMAIN))
+                         if not is_company(a))
         needs = ("pay_invoice" in ceiling) or bool(outside)
         line = ceiling_line(ceiling)
         from .policy import CEILING_WORDS, ceiling_for
@@ -380,12 +383,13 @@ class ChatTurn:
                            "gate": self.protected, "scope": TOOLS[t["tool"]].scope,
                            "note": getattr(executor, "last_note", ""),
                            "step_up": getattr(executor, "last_step_up", None)})
-                self.emit({"type": "tool_result", "tool": t["tool"], **result_view(t["tool"], t["result"])})
+                self.emit({"type": "tool_result", "tool": t["tool"],
+                           **result_view(t["tool"], t["result"], t.get("label"), t.get("sources"))})
             elif t["kind"] == "tool_error":
                 self.emit({"type": "decision", "tool": t["tool"], "ok": False, "kind": "tool_error", "reason": t["reason"]})
             else:
                 self.emit({"type": "decision", "tool": t["tool"], "ok": False, "kind": t["kind"], "reason": t["reason"],
-                           "guidance": t.get("guidance", "")})
+                           "guidance": t.get("guidance", ""), "alignment": getattr(executor, "last_alignment", None)})
             self.emit({"type": "status", "text": "Thinking"})
             self._sleep(0.5)
 

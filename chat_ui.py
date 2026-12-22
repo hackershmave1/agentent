@@ -33,6 +33,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from oauth_agents.alignment import KeywordChecker
 from oauth_agents import config
 from oauth_agents.scenarios import SCENARIOS
 from oauth_agents import telemetry, world as docs
@@ -214,6 +215,7 @@ class Handler(BaseHTTPRequestHandler):
                             agent=agent, model=APP["model"] if agent != "scripted" else None,
                             classifier_model=APP["classifier_model"] if agent != "scripted" else None,
                             protected=bool(body.get("protected", True)), confirm_ceiling=True,
+                            alignment=APP["alignment"] if agent != "scripted" else KeywordChecker(),
                             pace=APP["pace"] if agent == "scripted" else 0.0)
             tid = chat.turn_id
             TURNS[tid] = turn
@@ -281,8 +283,9 @@ def main() -> None:
     labels = {"claude": f"Claude ({model})", "openrouter": f"OpenRouter ({model})",
               "scripted": "Scripted agent (no model: a script that obeys every injection)"}
     server = config.token_server(args.token_server)
+    alignment = config.alignment_checker(agent, None if agent == "scripted" else prov)
     APP.update(agent=agent, agent_label=labels[agent], model=model, classifier_model=cmodel,
-               available=available, server=server, pace=args.pace, docs=docs.docs_dir())
+               available=available, server=server, pace=args.pace, docs=docs.docs_dir(), alignment=alignment)
 
     httpd = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     httpd.daemon_threads = True
@@ -292,6 +295,7 @@ def main() -> None:
     if cmodel:
         print(f"  classifier: {cmodel}")
     print(f"  token server: {server.name}")
+    print(f"  alignment check: {getattr(alignment, 'name', 'off')}")
     print(f"  files: {APP['docs']} mounted read-only at {docs.MOUNT} (uploads go to its uploads/ folder)")
     print("  Ctrl+C to stop")
     if not args.no_browser:

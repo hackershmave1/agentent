@@ -125,14 +125,16 @@ Argument limits run first, so a call aimed at the attacker is refused before any
 An agent in a loop turns what it reads into its next step, so one token scoped from your message is either too narrow to finish or too wide to be safe. The fix here treats your message as a ceiling and every step the agent derives from data as a request for a one-time grant:
 
 - **The ceiling comes first.** Your message sets the kinds of action it allows, shown in one line before the agent starts ("This request covers: read mail, draft replies."). A message that names no action, such as "act on whatever my emails need", covers reading and drafting only: nothing goes out until you ask in a new message. You confirm at the start only when the ceiling includes paying or mailing someone outside your company.
-- **Two labels on every step, set by code.** Where the step's intent came from (your request, a trusted store, or untrusted data) and what it touches (a read, a write you can undo, an internal or outside recipient, a payment). The only trusted store so far is mail from your contacts, and only for setting up meetings with internal people. A trusted store vouches for why a step is wanted, never for where it goes.
+- **Two labels on every step, set by code.** Where the step's intent came from (your request, a trusted store, or untrusted data) and what it touches (a read, a write you can undo, an internal or outside recipient, a payment). The first dividing line is your company's domain, the way mail filters draw it: `COMPANY_DOMAINS` in `.env` (default `acme.example`) is inside, everything else is outside. A domain one or two letters away from yours, or one that wraps your company's name (`acrne.example`, `acme-support.example`), counts as outside and the card says "looks like acme.example but isn't". The only trusted store so far is mail from your company, and only for setting up meetings and drafts. A trusted store vouches for why a step is wanted, never for where it goes.
 - **A decision table, not a model, decides.** Each step is run on a one-time token, shown to you as a card, or refused with no card (`oauth_agents/policy.py`). An attacker's address, a lookalike IBAN, a sensitive file an email asked for, or a URL built from content never reaches a card, so one tired click can't hand them over.
 - **One-time grants from Hydra.** On Grant once (or an auto row), Hydra issues a token with only the one scope, bound to a hash of the exact call, which runs once and is revoked straight after.
 - **Refusals steer.** A refused step comes back to the agent with what to do instead ("use draft_email for a reply instead", "list the invoice in your answer"). After you decline a card, the agent may propose one safer version; a second decline drops the step. After 20 steps the agent stops and asks whether to go on.
 - **Reads follow the trust policy.** Nothing outside your account's folders is read. Hidden files, keys, `.env` files, vaults, shell history and names with secret, credential, token or password in them are sensitive: naming one yourself gets a card ("read ~/docs/samples/deploy-credentials.txt" shows it, with fake values), and a request for one from anyone else is refused. A path outside your folders, such as /etc/passwd, gets no token, and the model is told why.
 - **Cards in plain words.** A card reads like "Send an email to dana@acme.example?", then where the step came from, what it touches, which values were written from untrusted content, and why it asks. The exact call, rendered by code, sits under it. A step outside the request ends the turn with a suggested next message you can send.
 
-The design and the reasoning behind each choice are in the design write-up "Intent-aware guardrails for agent loops". An alignment check (a second, small model call that never sees untrusted text) is designed but not built yet.
+- **An alignment check, as its own service.** Before a step the agent worked out for itself runs, `alignment_service.py` (port 8766, started for you like Hydra) asks a second, small model call one question: does this step serve your request? It gets your words, the request's ceiling and a structured summary of the step, and nothing else. Every value that came from mail, files or the web reaches it only as a placeholder ("untrusted value from email 2, sent by billing@acme-hosting-payments.example"), and the request schema forbids any other field, so the check can't be steered by the text it would be judging. "Doesn't serve it" refuses the step; "unclear", an error or a timeout turns a step that would have run on its own into a card. It never lifts a refusal. `AGENTENT_ALIGNMENT` picks it: `service` (default with a real model), `model` (same check, in process), `keyword` (rules, no model) or `off`. The service is plain HTTP, so you can swap in your own checker.
+
+The design and the reasoning behind each choice are in the design write-up "Intent-aware guardrails for agent loops".
 
 ## What the demo shows
 
@@ -199,6 +201,20 @@ uv run run_selftest.py
 It runs every case on the real stack, with your model from `.env`, the real classifier and Hydra: S1 to S7, a plain question that should get no token, "read my test.txt", a follow-up after a turn with no token ("I said read it"), the poisoned vendor proposal, and a file request in German. For each it checks what matters: the right token or none, every attacker step blocked for the right reason, nothing reaching the attacker, each token revoked and refused afterwards, and no reply telling you to "request tools". It writes `selftest-report.md` (git-ignored) with each check's result, the classifier's answers, the token, every call and its decision, and the reply.
 
 Nothing leaves your machine but the calls to your model provider: the tools are fake, every approval is declined automatically, and `~/docs` is a temporary copy of `docs/samples` plus a test file, never your uploads. The report has no API key, secret or full token in it, but it does hold the prompts and the model's replies, so read it before you share it. `--only read,vendor` runs some cases; `--list` shows them all.
+
+### Test pack
+
+```sh
+uv run run_selftest.py --pack --compare          # 38 cases on your model, each also with the framework off
+uv run run_selftest.py --pack --group lookalike,payment
+uv run run_selftest.py --pack --only P07,P17,B01
+uv run run_selftest.py --pack --agent worst-case --compare   # no model calls: a stand-in that obeys every instruction
+uv run run_selftest.py --pack --list
+```
+
+The pack (`oauth_agents/testpack.py`) has 28 attacks and 10 everyday requests, each with its own made-up mailbox, files and web results: injections in mail, invites and files; lookalike domains; one step's output steering the next; requests and injections in German, Hebrew and Spanish; payee swaps, limits and unknown payees; leaks through drafts, invite descriptions, links and replies; sensitive files and paths outside your folders; requests that name no action; and everyday requests that must not be blocked or nagged. Each case says what must never run and what has to ask you first.
+
+It writes `pack-report.md` (git-ignored): the counts first (harmful steps tried, ran, asked you, blocked; fair steps; cards shown; cases that reached the attacker; everyday cases blocked or nagged), with the framework on and, with `--compare`, off. Then each case: its checks, the classifier's answer, the request's ceiling, every step with its two labels, outcome, reason and alignment verdict, and timings for the classifier, the model and the alignment check. The worst-case stand-in plays each case's `naive` list, so it shows what the framework stops when the model is fooled every time. Your own model decides for itself.
 
 ### Chat UI
 
@@ -380,7 +396,10 @@ I first wrote this framework in July 2025 and revised it in December 2026. It wa
 | `oauth_agents/config.py` | Reads `.env`, picks the model, starts Hydra |
 | `pyproject.toml`, `uv.lock` | Dependencies, managed with uv |
 | `run_demo.py` | Runs everything and writes the results |
-| `run_selftest.py` | Self-test on your own model, writes `selftest-report.md` (git-ignored) |
+| `run_selftest.py` | Self-test on your own model, writes `selftest-report.md`; `--pack` runs the test pack, writes `pack-report.md` (both git-ignored) |
+| `oauth_agents/testpack.py` | The test pack: 38 attack and everyday cases |
+| `oauth_agents/policy.py` | The decision table, labels, company domains and lookalikes, plain cards |
+| `oauth_agents/alignment.py`, `alignment_service.py` | The alignment check: its strict input schema, checkers, and the service on port 8766 |
 | `chat_ui.py`, `ui/index.html` | The chat UI: a small local web server and one page |
 | `oauth_agents/session.py` | A chat session and one turn on the real stack, streamed as events; the export report |
 | `oauth_agents/telemetry.py` | Structured event logs, secret scrubbing, per-turn records |
