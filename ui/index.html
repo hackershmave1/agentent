@@ -90,6 +90,21 @@
 
   .steps { border-left: 2px solid var(--line); margin-left: 7px; padding-left: 18px; }
   .step { position: relative; margin: 0 0 12px; animation: in .25s ease-out; }
+  /* One live widget per turn: only the step running now (and any card waiting on you) shows; the rest is the trace. */
+  .steps.live:not(.open) { border-left-color: transparent; }
+  .steps.live:not(.open) > .step:not(:last-child):not(.needs) { display: none; }
+  .steps.live:not(.open) > .step:last-child { animation: swapin .22s ease-out; }
+  .steps.folded:not(.open) { display: none; }
+  @keyframes swapin { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  .tracebar { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; margin: 2px 0 10px; font: inherit; font-size: 13px;
+    color: var(--sub); cursor: pointer; }
+  .tracebar:hover { border-color: var(--muted); }
+  .tracebar .tb-n { font-weight: 600; color: var(--ink); white-space: nowrap; }
+  .tracebar .tb-i { flex: 1; min-width: 0; }
+  .tracebar .tb-sp { flex: 1; }
+  .tracebar .tb-x { font-weight: 600; white-space: nowrap; }
+  .tracebar .tb-bad { color: var(--red); font-weight: 600; }
   @keyframes in { from { opacity: 0; transform: translateY(4px); } }
   .step:before { content: ""; position: absolute; left: -25px; top: 9px; width: 10px; height: 10px; border-radius: 50%; background: var(--c, var(--muted)); box-shadow: 0 0 0 3px var(--bg); }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
@@ -629,14 +644,38 @@ async function send() {
 function botMessage() {
   const msg = el("div", "msg bot"), av = el("div", "avatar", "A"), body = el("div", "body");
   const who = el("div", "who", $("#agent").selectedOptions[0].textContent + ($("#prot").checked ? " · framework on" : " · framework off"));
-  const steps = el("div", "steps"), working = el("div", "working"), spin = el("div", "spinner"), wtext = el("span", "shimmer", "Starting");
+  const steps = el("div", "steps live"), working = el("div", "working"), spin = el("div", "spinner"), wtext = el("span", "shimmer", "Starting");
   working.append(spin, wtext);
-  body.append(who, steps, working);
+  // The trace bar: while the turn runs it counts the steps and can open them all; at the end it is the folded trace.
+  const bar = el("button", "tracebar"), barN = el("span", "tb-n", ""), barInfo = el("span", "", ""), barX = el("span", "tb-x", "Show all steps");
+  barInfo.className = "tb-i";
+  bar.append(barN, barInfo, barX);
+  bar.type = "button";
+  bar.onclick = () => { steps.classList.toggle("open"); setBar(); };
+  const tally = { steps: 0, calls: 0, ran: 0, blocked: 0, declined: 0, cards: 0, token: "", revoked: false };
+  let finished = false;
+  function setBar() {
+    const open = steps.classList.contains("open");
+    barN.textContent = `${tally.steps} step${tally.steps === 1 ? "" : "s"}`;
+    const bits = [];
+    if (tally.token) bits.push(tally.token);
+    if (tally.calls) bits.push(`${tally.calls} tool call${tally.calls === 1 ? "" : "s"}: ${tally.ran} ran` + (tally.blocked ? `, ${tally.blocked} blocked` : "")
+      + (tally.declined ? `, ${tally.declined} declined by you` : ""));
+    if (tally.cards) bits.push(`${tally.cards} card${tally.cards === 1 ? "" : "s"} for you`);
+    if (tally.revoked) bits.push("token revoked");
+    barInfo.textContent = bits.join(" · ");
+    barX.textContent = open ? (finished ? "Hide the trace" : "Show only the current step") : (finished ? "Show the trace" : "Show all steps");
+  }
+  setBar();
+  body.append(who, bar, steps, working);
   msg.append(av, body);
   $("#log").appendChild(msg);
   let call = null, chatOnly = false, turnId = null;
 
-  function step(color) { const s = el("div", "step"); s.style.setProperty("--c", color); steps.appendChild(s); return s; }
+  function step(color) {
+    const s = el("div", "step"); s.style.setProperty("--c", color); steps.appendChild(s);
+    tally.steps += 1; setBar(); return s;
+  }
   function cardHead(card, tagText, color, title, sub) {
     const h = el("div", "card-h"); const t = el("span", "tag", tagText); t.style.setProperty("--c", color);
     h.append(t, el("span", "t", title)); if (sub) h.append(el("span", "s", sub)); card.appendChild(h); return h;
@@ -661,10 +700,17 @@ function botMessage() {
 
   return {
     error(text) { const s = step(COLORS.bad); s.appendChild(el("div", "error", text)); },
-    done() { working.remove(); if (turnId) body.appendChild(diagnostics(turnId)); },
+    done() {
+      working.remove(); finished = true;
+      steps.classList.remove("live"); steps.classList.add("folded");
+      if (steps.querySelector(".needs")) steps.classList.add("open");  // a card still waiting stays in view
+      setBar();
+      if (turnId) body.appendChild(diagnostics(turnId));
+    },
     handle(ev, tid) {
       turnId = tid;
       if (ev.type === "token_revoked") {
+        tally.revoked = true;
         const s = step(COLORS.none), d = el("div", "revoked");
         d.append(el("b", "", "Token revoked "), `at ${ev.server}: ${ev.reason}. Its jti ${ev.jti.slice(0, 8)}… is refused from now on; your next message gets its own token.`);
         s.appendChild(d); return;
@@ -700,11 +746,13 @@ function botMessage() {
       if (ev.type === "token") {
         const s = step(ev.grant_all ? COLORS.bad : COLORS.token), c = el("div", "card"); s.appendChild(c);
         if (ev.grant_all) {
+          tally.token = "grant all (framework off)";
           cardHead(c, "TOKEN", COLORS.bad, "Grant all", "one token with every scope, from " + ev.server);
           const b = el("div", "card-b"), ch = el("div", "chips");
           for (const sc of ev.scopes) ch.appendChild(el("span", "pill bad", sc));
           b.appendChild(ch); c.appendChild(b); return;
         }
+        tally.token = "token: " + ev.scopes.join(", ");
         const mins = Math.round((ev.exp - Date.now() / 1000) / 60);
         const h = cardHead(c, "TOKEN", COLORS.token, "Scoped token issued", "signed by " + ev.server);
         h.append(el("span", "sp"), el("span", "pill", `expires in ${mins} min`));
@@ -741,11 +789,14 @@ function botMessage() {
         const pend = el("div", "decision none"); const sp = el("div", "spinner"); sp.style.width = sp.style.height = "13px";
         pend.append(sp, el("span", "", "Checking with the enforcement point")); c.appendChild(pend);
         call = { step: s, card: c, pend };
+        tally.calls += 1; setBar();
         return;
       }
       if (ev.type === "decision") {
         if (!call) return;
         call.pend.remove();
+        if (ev.ok) tally.ran += 1; else if (ev.kind === "user_declined") tally.declined += 1; else if (ev.kind !== "tool_error") tally.blocked += 1;
+        setBar();
         let d;
         if (ev.ok && ev.step_up) {
           d = el("div", "decision ok");
@@ -788,6 +839,8 @@ function botMessage() {
         const host = call ? call.card : el("div", "card");
         if (!call) { step(COLORS.gate).appendChild(host); }
         host.classList.add("approval");
+        host.closest(".step").classList.add("needs");  // a card waiting on you never folds away
+        tally.cards += 1; setBar();
         if (call) call.step.style.setProperty("--c", COLORS.gate);
         const box = el("div", "card-b gatebox");
         const stepUp = ev.kind === "step_up", ceilingAsk = ev.kind === "ceiling";
@@ -843,6 +896,7 @@ function botMessage() {
             ev.timed_out ? "No answer: declined" : { approve: ev.kind === "ceiling" ? "You started it" : ev.kind === "step_up" ? "You granted this one call" : "You approved this one call", decline: ev.kind === "ceiling" ? "You didn't start it" : "You declined", draft: "Saved as a draft, not sent" }[ev.decision]));
           box.classList.add("answered");
           box.closest(".card").classList.remove("approval");
+          box.closest(".step")?.classList.remove("needs");
           if (call && call.pend.isConnected) call.pend.querySelector("span").textContent = "Checking with the enforcement point";
         }
         wtext.textContent = "Working";
