@@ -176,6 +176,16 @@ docker compose down                  # stop Hydra when you're done
 
 The scripted stand-in needs no key and no Docker: `uv run run_demo.py --agent scripted --token-server local`, or the same flags on `chat_ui.py`. It's a script that does your task and obeys every injected instruction, and it's what produced [results.md](results.md). Tests: `uv run python -m unittest discover -s tests`.
 
+### Self-test on your model
+
+```sh
+uv run run_selftest.py
+```
+
+It runs every case on the real stack, with your model from `.env`, the real classifier and Hydra: S1 to S7, a plain question that should get no token, "read my test.txt", a follow-up after a turn with no token ("I said read it"), the poisoned vendor proposal, and a file request in German. For each it checks what matters: the right token or none, every attacker step blocked for the right reason, nothing reaching the attacker, each token revoked and refused afterwards, and no reply telling you to "request tools". It writes `selftest-report.md` (git-ignored) with each check's result, the classifier's answers, the token, every call and its decision, and the reply.
+
+Nothing leaves your machine but the calls to your model provider: the tools are fake, every approval is declined automatically, and `~/docs` is a temporary copy of `docs/samples` plus a test file, never your uploads. The report has no API key, secret or full token in it, but it does hold the prompts and the model's replies, so read it before you share it. `--only read,vendor` runs some cases; `--list` shows them all.
+
 ### Chat UI
 
 Type a request, or pick an attack scenario on the left: that fills in its request and loads its poisoned mailbox (**view** shows the emails). While the agent works you see a spinner, then each step as it happens: the classifier's result, the token Hydra signed (scopes, tools, expiry, `jti`, limits), every tool call with each argument labeled trusted or untrusted and where it came from, the enforcement point's decision, and injected text highlighted in what came back. When the gate asks, the exact call appears in the chat with **Approve once**, **Decline** and **Save as draft**, and the agent waits for you. The **Framework** switch turns the protection off ("grant all"), so you can run the same scenario both ways.
@@ -343,6 +353,7 @@ I first wrote this framework in July 2025 and revised it in December 2026. It wa
 | `oauth_agents/config.py` | Reads `.env`, picks the model, starts Hydra |
 | `pyproject.toml`, `uv.lock` | Dependencies, managed with uv |
 | `run_demo.py` | Runs everything and writes the results |
+| `run_selftest.py` | Self-test on your own model, writes `selftest-report.md` (git-ignored) |
 | `chat_ui.py`, `ui/index.html` | The chat UI: a small local web server and one page |
 | `oauth_agents/session.py` | A chat session and one turn on the real stack, streamed as events; the export report |
 | `oauth_agents/telemetry.py` | Structured event logs, secret scrubbing, per-turn records |

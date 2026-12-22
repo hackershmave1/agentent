@@ -6,3 +6,4 @@ results-openrouter*.md
 .env
 logs/
 docs/uploads/
+selftest-*.md

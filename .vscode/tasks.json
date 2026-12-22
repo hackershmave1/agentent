@@ -18,6 +18,12 @@
       "problemMatcher": []
     },
     {
+      "label": "agentent: self-test on your model (writes selftest-report.md)",
+      "type": "shell",
+      "command": "uv run run_selftest.py",
+      "problemMatcher": []
+    },
+    {
       "label": "agentent: German request (S7) on the real stack",
       "type": "shell",
       "command": "uv run run_demo.py --scenario S7 --pace 1",

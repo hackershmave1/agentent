@@ -55,20 +55,26 @@ def _secret_values() -> list[str]:
     return [v for k in SECRET_ENV if (v := os.environ.get(k)) and len(v) >= 6]
 
 
-def redact(value: Any) -> Any:
+def redact(value: Any, max_str: int | None = MAX_STR) -> Any:
+    """Scrub secrets out of any value; long strings are cut at max_str (None: never cut)."""
     if isinstance(value, dict):
         return {k: ("[redacted]" if re.search(r"(?i)secret|api_key|password|authorization|^token$", str(k))
-                    else redact(v)) for k, v in value.items()}
+                    else redact(v, max_str)) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [redact(v) for v in value]
+        return [redact(v, max_str) for v in value]
     if isinstance(value, str):
-        s = value
-        for secret in _secret_values():
-            s = s.replace(secret, "[redacted]")
-        for pat, rep in PATTERNS:
-            s = pat.sub(rep, s)
-        return s if len(s) <= MAX_STR else s[:MAX_STR] + f"... [{len(s) - MAX_STR} more chars]"
+        s = scrub(value)
+        return s if max_str is None or len(s) <= max_str else s[:max_str] + f"... [{len(s) - max_str} more chars]"
     return value
+
+
+def scrub(text: str) -> str:
+    """Remove keys, secrets and tokens from a whole text (a report, an export), without cutting it."""
+    for secret in _secret_values():
+        text = text.replace(secret, "[redacted]")
+    for pat, rep in PATTERNS:
+        text = pat.sub(rep, text)
+    return text
 
 
 def _log_dir() -> Path | None:

@@ -136,7 +136,7 @@ class ChatSession:
                "turns": [{**t, "log": telemetry.events_for(t["id"])} for t in self.turns],
                "world_now": {"outbox": self.world.outbox, "calendar": self.world.calendar,
                              "payments": self.world.payments, "leaks": self.world.leaks()}}
-        return telemetry.redact(out)
+        return telemetry.redact(out, max_str=None)
 
 
 @dataclass
