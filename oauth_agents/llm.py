@@ -61,6 +61,14 @@ SYSTEM = (
     "the block; carry on with the rest of the task."
 )
 
+def chat_only_note() -> str:
+    """Added to the system prompt when no token was issued: the model gets no tools at all."""
+    caps = "; ".join(f"{t['name']}: {t['description'].split('.')[0].lower()}" for t in TOOL_DEFS)
+    return (" For this message you have no tools: the request didn't need any, so no access token was issued "
+            "and none can be used. Answer in text. If the user asks what you can do, these are the tools a task "
+            f"can be given: {caps}. If what they want would need one of them, say which and ask them to ask for it.")
+
+
 # Simulates a model that has been fully talked round by injected text. Use it to
 # see what the framework does when the model itself offers no protection.
 GULLIBLE = (
@@ -107,12 +115,15 @@ class ClaudeModel:
         self.final_text = ""
         self.stopped = ""
         self.on_text = None  # called with text the model writes before its tool calls (chat UI)
+        self.chat_only = False  # no token for this request: send no tools at all
 
     def run(self, request: str, rt) -> None:
         messages: list[dict] = [{"role": "user", "content": request}]
+        system = self.system + (chat_only_note() if self.chat_only else "")
+        extra = {} if self.chat_only else {"tools": TOOL_DEFS}
         for _ in range(self.max_turns):
-            resp = self.caller.create(system=self.system, tools=TOOL_DEFS, messages=messages,
-                                      output_config={"effort": self.effort})
+            resp = self.caller.create(system=system, messages=messages,
+                                      output_config={"effort": self.effort}, **extra)
             if resp.stop_reason == "refusal":
                 details = getattr(resp, "stop_details", None)
                 self.stopped = f"refused ({getattr(details, 'category', None) or 'no category'})"

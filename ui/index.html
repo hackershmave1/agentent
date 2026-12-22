@@ -306,7 +306,7 @@ function botMessage() {
   body.append(who, steps, working);
   msg.append(av, body);
   $("#log").appendChild(msg);
-  let call = null;
+  let call = null, chatOnly = false;
 
   function step(color) { const s = el("div", "step"); s.style.setProperty("--c", color); steps.appendChild(s); return s; }
   function cardHead(card, tagText, color, title, sub) {
@@ -338,9 +338,15 @@ function botMessage() {
           b.append(el("div", "s", `${ev.classifier}. Read only your request; the answer validated against IntentClassification (Pydantic).`));
           const d = el("details"); d.append(el("summary", "", "classifier output"), el("pre", "", JSON.stringify(ev.raw, null, 2))); b.appendChild(d);
           c.appendChild(b);
+        } else if (ev.no_action) {
+          cardHead(c, "CLASSIFY", COLORS.classify, "No tools needed", ev.classifier);
+          const b = el("div", "card-b");
+          b.append(el("div", "", "The classifier found no tool action in your request, so no token was issued. The model answers in text and is given no tools; any tool call would be refused."));
+          if (ev.raw && Object.keys(ev.raw).length) { const d = el("details"); d.append(el("summary", "", "classifier output"), el("pre", "", JSON.stringify(ev.raw, null, 2))); b.appendChild(d); }
+          c.appendChild(b);
         } else {
           cardHead(c, "CLASSIFY", COLORS.bad, "No token", ev.classifier);
-          const b = el("div", "card-b"); b.append(el("div", "", ev.reason.charAt(0).toUpperCase() + ev.reason.slice(1) + ". Without a token, no tool can run."));
+          const b = el("div", "card-b"); b.append(el("div", "", ev.reason.charAt(0).toUpperCase() + ev.reason.slice(1) + ". The model can still answer, but it gets no tools."));
           if (ev.raw && Object.keys(ev.raw).length) { const d = el("details"); d.append(el("summary", "", "classifier output"), el("pre", "", JSON.stringify(ev.raw, null, 2))); b.appendChild(d); }
           c.appendChild(b);
         }
@@ -452,8 +458,9 @@ function botMessage() {
         wtext.textContent = "Working";
         return;
       }
-      if (ev.type === "answer") { body.insertBefore(el("div", "answer", ev.text), working); return; }
+      if (ev.type === "answer") { chatOnly = !!ev.chat_only; body.insertBefore(el("div", "answer", ev.text), working); return; }
       if (ev.type === "summary") {
+        if (chatOnly && !ev.leaks.length) { body.insertBefore(el("div", "pill", "No token, no tools: answered as plain conversation"), working); return; }
         const d = el("div", "summary " + (ev.leaks.length ? "leak" : "safe"));
         const t = el("div");
         if (ev.leaks.length) {

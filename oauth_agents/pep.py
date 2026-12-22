@@ -228,6 +228,18 @@ class PolicyEnforcementPoint:
         return spec.label_output(result)
 
 
+class NoTokenExecutor:
+    """For a request that got no token: the model gets no tools, and if it calls one anyway, it's refused."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        self.log: list[AuditEntry] = []
+
+    def call(self, tool: str, args: dict[str, Labeled]) -> Labeled:
+        self.log.append(AuditEntry(tool, unwrap(args), "DENY", "no token"))
+        raise Denied("no_token", f"no token was issued for this request ({self.reason}), so no tool can run")
+
+
 class UnprotectedExecutor:
     """The baseline, "grant all": one token with every scope, and every call just runs."""
 

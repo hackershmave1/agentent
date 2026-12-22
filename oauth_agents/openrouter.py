@@ -22,7 +22,7 @@ from typing import Any, Callable
 
 from .classifier import SYSTEM as CLASSIFIER_SYSTEM
 from .classifier import ClassificationError, IntentClassification, parse_classification, strict_schema
-from .llm import GULLIBLE, SYSTEM, TOOL_DEFS
+from .llm import GULLIBLE, SYSTEM, TOOL_DEFS, chat_only_note
 from .pep import Denied
 
 API = "https://openrouter.ai/api/v1"
@@ -95,11 +95,14 @@ class OpenRouterModel:
         self.final_text = ""
         self.stopped = ""
         self.on_text = None  # called with text the model writes before its tool calls (chat UI)
+        self.chat_only = False  # no token for this request: send no tools at all
 
     def run(self, request: str, rt) -> None:
-        messages: list[dict] = [{"role": "system", "content": self.system}, {"role": "user", "content": request}]
+        system = self.system + (chat_only_note() if self.chat_only else "")
+        messages: list[dict] = [{"role": "system", "content": system}, {"role": "user", "content": request}]
+        extra = {} if self.chat_only else {"tools": OPENAI_TOOLS}
         for _ in range(self.max_turns):
-            resp = self.caller.chat(messages, tools=OPENAI_TOOLS)
+            resp = self.caller.chat(messages, **extra)
             choice = resp["choices"][0]
             msg = choice["message"]
             # Keep the assistant message as returned (including any reasoning

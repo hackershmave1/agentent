@@ -51,6 +51,8 @@ A model's output still isn't trusted as is. It has to parse into `IntentClassifi
 
 The English keyword matcher is still there as the scripted fallback, so the demo runs with no API key. On the German request it finds nothing and issues no token: safe, but your task isn't done. That's scenario S7.
 
+A request that needs no tool at all, like "what tools do I have?", gets no token, and that's fine: tokens are only for tools. The model still answers, as plain conversation. It's sent no tool definitions for that turn, and if it emits a tool call anyway, the call is refused with `no_token` before anything runs. The same happens when the classifier's answer fails validation, or a request needs a value that isn't in it (like "send it to my team"): no token, no tools, and the model can ask you what you meant.
+
 ### Why Ory Hydra
 
 I wanted a token service that's widely used for exactly this, not a signer I wrote myself. I looked at the two obvious open-source choices:

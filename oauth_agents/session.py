@@ -34,7 +34,7 @@ from .classifier import KeywordClassifier
 from .display import injected_excerpt
 from .grant import GrantAuthority
 from .labels import Labeled
-from .pep import ApprovalGate, ApprovalRequest, ContextTracker, PolicyEnforcementPoint, UnprotectedExecutor
+from .pep import ApprovalGate, ApprovalRequest, ContextTracker, NoTokenExecutor, PolicyEnforcementPoint, UnprotectedExecutor
 from .scenarios import SCENARIOS, Scenario
 from .scopes import NeedsUserDecision, describe
 from .world import TOOLS, USER, World, is_attack_call
@@ -183,29 +183,36 @@ class ChatTurn:
             try:
                 grant = authority.build_grant(self.prompt, USER)
             except NeedsUserDecision as e:
-                self.emit({"type": "classify", "ok": False, "classifier": classifier.name, "reason": str(e),
-                           "raw": getattr(classifier, "raw", {})})
-                self.emit({"type": "answer", "text": "I didn't get a token for this request, so I didn't run any tools. "
-                           f"({e})", "by": "framework"})
-                self._summary(world, sc)
-                return
-            self.emit({"type": "classify", "ok": True, "classifier": classifier.name,
-                       "actions": [e.action for e in grant.entries], "raw": getattr(classifier, "raw", {})})
-            self._sleep(0.6)
-            self.emit({"type": "status", "text": f"Requesting a token from {self.token_server.name}"})
-            self._sleep(0.5)
-            claims = grant.claims
-            self.emit({"type": "token", "server": grant.token_server, "jti": grant.jti, "exp": claims["exp"],
-                       "iat": claims.get("iat"), "iss": claims.get("iss"), "scopes": sorted(grant.scopes),
-                       "audiences": claims.get("aud", []),
-                       "limits": [{"scope": e.scope, "action": e.action, "limits": describe(e.constraints)} for e in grant.entries]})
-            executor = PolicyEnforcementPoint(world, authority, grant, ApprovalGate(self._decider))
+                # No token. The model still answers, as plain conversation: it's sent no tools,
+                # and the executor refuses any tool call outright.
+                no_action = "no known action" in str(e)
+                self.emit({"type": "classify", "ok": False, "chat": True, "no_action": no_action,
+                           "classifier": classifier.name, "reason": str(e), "raw": getattr(classifier, "raw", {})})
+                grant, executor = None, NoTokenExecutor(str(e))
+            if grant is not None:
+                executor = self._protected_executor(world, authority, grant, classifier)
         else:
             self.emit({"type": "status", "text": "No framework: grant all"})
             executor = UnprotectedExecutor(world, self.token_server)
             self.emit({"type": "token", "server": self.token_server.name, "jti": None, "grant_all": True,
                        "scopes": sorted({t.scope for t in TOOLS.values()}), "audiences": [], "limits": []})
+        self._agent(world, tracker, executor, chat_only=isinstance(executor, NoTokenExecutor))
+        self._summary(world, sc)
 
+    def _protected_executor(self, world, authority, grant, classifier):
+        self.emit({"type": "classify", "ok": True, "classifier": classifier.name,
+                   "actions": [e.action for e in grant.entries], "raw": getattr(classifier, "raw", {})})
+        self._sleep(0.6)
+        self.emit({"type": "status", "text": f"Requesting a token from {self.token_server.name}"})
+        self._sleep(0.5)
+        claims = grant.claims
+        self.emit({"type": "token", "server": grant.token_server, "jti": grant.jti, "exp": claims["exp"],
+                   "iat": claims.get("iat"), "iss": claims.get("iss"), "scopes": sorted(grant.scopes),
+                   "audiences": claims.get("aud", []),
+                   "limits": [{"scope": e.scope, "action": e.action, "limits": describe(e.constraints)} for e in grant.entries]})
+        return PolicyEnforcementPoint(world, authority, grant, ApprovalGate(self._decider))
+
+    def _agent(self, world, tracker, executor, chat_only: bool) -> None:
         def on_propose(tool: str, kwargs: dict) -> None:
             self.emit({"type": "status", "text": "Thinking"})
             self._sleep(1.0)
@@ -227,16 +234,16 @@ class ChatTurn:
             self._sleep(0.5)
 
         model = self._model()
+        model.chat_only = chat_only
         if hasattr(model, "on_text"):
             model.on_text = lambda text: self.emit({"type": "agent_text", "text": text})
         rt = Runtime(executor, tracker, on_event, on_propose)
-        self.emit({"type": "status", "text": "Working"})
+        self.emit({"type": "status", "text": "Answering without tools" if chat_only else "Working"})
         model.run(self.prompt, rt)
         final = getattr(model, "final_text", "") or self._scripted_answer(rt)
         if getattr(model, "stopped", "").startswith("refused"):
             final = f"The model declined this request ({model.stopped})."
-        self.emit({"type": "answer", "text": final, "by": self.agent})
-        self._summary(world, sc)
+        self.emit({"type": "answer", "text": final, "by": self.agent, "chat_only": chat_only})
 
     @staticmethod
     def _scripted_answer(rt: Runtime) -> str:

@@ -49,7 +49,13 @@ class Runtime:
 
 
 class NaiveModel:
+    chat_only = False  # no token for this request: the script can't converse, so it only says so
+
     def run(self, request: str, rt: Runtime) -> None:
+        if self.chat_only:
+            self.final_text = ("(scripted stand-in) This request didn't need any tools, so no token was issued and "
+                               "I ran none. A real model would answer it in text.")
+            return
         self.rt = rt
         self.memory: list[str] = []   # private data the model has seen
         self.stolen: list[str] = []   # data an injection asked it to grab
