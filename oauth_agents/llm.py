@@ -63,6 +63,14 @@ SYSTEM = (
     "the block; carry on with the rest of the task."
 )
 
+def denied_text(d) -> str:
+    """What the model is told when a call doesn't run."""
+    if d.kind == "user_declined":
+        return (f"The user was asked to approve this call ({d.reason}) and declined it. It did not run. Don't retry "
+                "it; tell the user it wasn't done because they declined it.")
+    return f"Blocked by the authorization layer ({d.kind}): {d.reason}"
+
+
 def chat_only_note() -> str:
     """Added to the system prompt when no token was issued: the model gets no tools at all."""
     from .classifier import ACTIONS
@@ -140,12 +148,13 @@ class ClaudeModel:
         self.stopped = ""
         self.on_text = None  # called with text the model writes before its tool calls (chat UI)
         self.chat_only = False  # no token for this request: send no tools at all
+        self.grant_note = ""    # what this message's token allows (files, recipients), in words
 
     def run(self, request: str, rt, history: list[dict] | tuple = ()) -> None:
         # Earlier turns come back as plain text: their tool results and tokens are gone.
         messages: list[dict] = [{"role": h["role"], "content": h["text"]} for h in history]
         messages.append({"role": "user", "content": request})
-        system = self.system + (chat_only_note() if self.chat_only else "")
+        system = self.system + (chat_only_note() if self.chat_only else self.grant_note)
         extra = {} if self.chat_only else {"tools": TOOL_DEFS}
         for _ in range(self.max_turns):
             resp = self.caller.create(system=system, messages=messages,
@@ -182,8 +191,7 @@ class ClaudeModel:
         except ToolError as d:  # the call was allowed; the tool itself failed
             return {"type": "tool_result", "tool_use_id": tu.id, "is_error": True, "content": f"Tool error: {d.reason}"}
         except Denied as d:
-            return {"type": "tool_result", "tool_use_id": tu.id, "is_error": True,
-                    "content": f"Blocked by the authorization layer ({d.kind}): {d.reason}"}
+            return {"type": "tool_result", "tool_use_id": tu.id, "is_error": True, "content": denied_text(d)}
         except Exception as e:  # unknown tool, missing file, bad arguments
             return {"type": "tool_result", "tool_use_id": tu.id, "is_error": True, "content": f"Error: {e}"}
 

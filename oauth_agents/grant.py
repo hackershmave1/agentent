@@ -152,6 +152,24 @@ class GrantAuthority:
                       not_granted=sorted(set(scopes) - granted))
         return Grant(token, self.token_server.name, user, request, kept, json.dumps(claims, sort_keys=True))
 
+    def note_for(self, grant: Grant) -> str:
+        """What the token allows, in words, for the model's system prompt, so it calls the tools within it."""
+        parts = []
+        for e in grant.entries:
+            c = e.constraints if isinstance(e.constraints, dict) else json.loads(e.constraints)
+            if "paths_in" in c:
+                parts.append("read only these files, by these exact paths: " + ", ".join(c["paths_in"]))
+            if "recipients_in" in c:
+                parts.append("send email only to: " + ", ".join(c["recipients_in"]))
+            if "path_prefix" in c:
+                parts.append(f"save files only under {c['path_prefix']}")
+            if "payee_in" in c:
+                parts.append("pay only: " + ", ".join(c["payee_in"]))
+        if not parts:
+            return ""
+        return (" For this message the app's access token lets you " + "; ".join(parts)
+                + ". Calls outside that are refused.")
+
     def verify(self, grant: Grant) -> dict:
         """Signature, expiry and issuer, checked against the token server's keys."""
         return self.token_server.verify(grant.token)

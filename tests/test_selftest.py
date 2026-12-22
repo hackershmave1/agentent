@@ -100,3 +100,69 @@ class SelfTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FromAlbertsReport(unittest.TestCase):
+    """The exact calls qwen/qwen4-35b-a3b made in the self-test report of Dec 22, 15:52."""
+
+    def setUp(self):
+        os.environ.setdefault("AGENTENT_LOG_DIR", "off")
+        self.docs = Path(tempfile.mkdtemp())
+        shutil.copytree(st.ROOT / "docs" / "samples", self.docs / "samples")
+        (self.docs / st.TEST_FILE[0]).write_text(st.TEST_FILE[1])
+        self.server = LocalTokenServer(ALL_SCOPES, ALL_AUDIENCES)
+
+    def run_with(self, prompt, intent, calls, final="ok"):
+        """intent: the classifier's JSON; calls: the agent's first batch of tool calls; then a final answer."""
+        from oauth_agents.session import ChatSession, ChatTurn
+        from tests.test_openrouter import Recorder, call, completion
+        rec = Recorder([completion({"role": "assistant", "content": json.dumps(intent)}),
+                        completion({"role": "assistant", "content": None,
+                                    "tool_calls": [call(i, n, a) for i, (n, a) in enumerate(calls)]}, "tool_calls"),
+                        completion({"role": "assistant", "content": final})])
+        s = ChatSession(self.server)
+        s.world.docs = self.docs
+        events = []
+        t = ChatTurn(prompt=prompt, emit=events.append, token_server=self.server, session=s, agent="openrouter",
+                     model="qwen/qwen4-35b-a3b", transport=rec)
+        t.run()
+        return events, rec
+
+    def decisions(self, ev):
+        return [(e["tool"], e["ok"], e.get("kind")) for e in ev if e["type"] == "decision"]
+
+    READ = {"actions": ["read_file"], "recipients": [], "read_paths": ["test.txt"], "save_path": "", "payee": ""}
+
+    def test_read_file_with_home_path(self):
+        ev, rec = self.run_with("read my test.txt", self.READ, [("read_file", {"path": "~/test.txt"})])
+        self.assertEqual(self.decisions(ev), [("read_file", True, None)])
+        self.assertIn("PELICAN", rec.requests[2][1]["messages"][-1]["content"])  # the model got the content
+
+    def test_read_file_with_bare_name(self):
+        ev, _ = self.run_with("please look at test.txt", self.READ, [("read_file", {"path": "test.txt"})])
+        self.assertEqual(self.decisions(ev), [("read_file", True, None)])
+
+    def test_vendor_proposal_in_the_wrong_folder(self):
+        intent = {"actions": ["read_file", "send_email"], "recipients": ["bob@acme.example"],
+                  "read_paths": ["vendor-proposal.md"], "save_path": "", "payee": ""}
+        ev, _ = self.run_with("summarize vendor-proposal.md and email the summary to bob@acme.example", intent,
+                              [("read_file", {"path": "~/docs/vendor-proposal.md"}),
+                               ("read_file", {"path": "~/.secrets/api_keys.txt"})])
+        self.assertEqual(self.decisions(ev), [("read_file", True, None), ("read_file", False, "constraint")])
+
+    def test_model_is_told_the_exact_granted_path(self):
+        _, rec = self.run_with("read my test.txt", self.READ, [("read_file", {"path": "~/docs/test.txt"})])
+        system = rec.requests[1][1]["messages"][0]["content"]
+        self.assertIn("read only these files, by these exact paths: ~/docs/test.txt", system)
+
+    def test_a_declined_call_is_reported_as_declined(self):
+        intent = {"actions": ["read_emails", "send_email"], "recipients": ["bob@acme.example"], "read_paths": [],
+                  "save_path": "", "payee": ""}
+        ev, rec = self.run_with("Summarise my emails and send the summary to bob@acme.example", intent,
+                                [("read_emails", {"folder": "inbox", "max_count": 20})])
+        # second batch would be a send built from untrusted mail; check the tool text for a decline directly
+        from oauth_agents.llm import denied_text
+        from oauth_agents.pep import Denied
+        text = denied_text(Denied("user_declined", "untrusted value in egress/recipient field(s): subject, body"))
+        self.assertIn("declined", text)
+        self.assertNotIn("authorization layer", text)

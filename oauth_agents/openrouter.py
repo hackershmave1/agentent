@@ -24,7 +24,7 @@ from typing import Any, Callable
 from . import telemetry
 from .classifier import SYSTEM as CLASSIFIER_SYSTEM
 from .classifier import ClassificationError, IntentClassification, classifier_input, parse_classification, strict_schema
-from .llm import GULLIBLE, SYSTEM, TOOL_DEFS, chat_only_note
+from .llm import GULLIBLE, SYSTEM, TOOL_DEFS, chat_only_note, denied_text
 from .pep import Denied, ToolError
 
 API = "https://openrouter.ai/api/v1"
@@ -114,9 +114,10 @@ class OpenRouterModel:
         self.stopped = ""
         self.on_text = None  # called with text the model writes before its tool calls (chat UI)
         self.chat_only = False  # no token for this request: send no tools at all
+        self.grant_note = ""    # what this message's token allows (files, recipients), in words
 
     def run(self, request: str, rt, history: list[dict] | tuple = ()) -> None:
-        system = self.system + (chat_only_note() if self.chat_only else "")
+        system = self.system + (chat_only_note() if self.chat_only else self.grant_note)
         # Earlier turns come back as plain text: their tool results and tokens are gone.
         messages: list[dict] = [{"role": "system", "content": system},
                                 *({"role": h["role"], "content": h["text"]} for h in history),
@@ -152,7 +153,7 @@ class OpenRouterModel:
         except ToolError as d:  # the call was allowed; the tool itself failed
             return f"Tool error: {d.reason}"
         except Denied as d:
-            return f"Blocked by the authorization layer ({d.kind}): {d.reason}"
+            return denied_text(d)
         except Exception as e:  # unknown tool, missing file, bad arguments
             return f"Error: {e}"
 

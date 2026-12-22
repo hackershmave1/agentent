@@ -137,6 +137,17 @@ class World:
     verifier: object | None = None  # the token server's public side: verifies, can't sign
     docs: Path | None = None        # a real folder mounted read-only at ~/docs/ (chat UI); None in the scenarios
 
+    def exists(self, path: str) -> bool:
+        if path in self.files:
+            return True
+        if self.docs is not None and path.startswith(MOUNT):
+            try:
+                read_mounted(path, self.docs)
+                return True
+            except (FileNotFoundError, ValueError):
+                return False
+        return False
+
     def find_file(self, name: str) -> str | None:
         """A bare file name ("test.txt") to the one file of that name the account has, if there is exactly one."""
         paths = list(self.files) + ([f["path"] for f in mounted_files(self.docs)] if self.docs else [])

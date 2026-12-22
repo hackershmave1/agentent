@@ -327,6 +327,8 @@ class ChatTurn:
 
         model = self._model()
         model.chat_only = chat_only
+        if self._grant is not None and self._authority is not None:
+            model.grant_note = self._authority.note_for(self._grant)
         if hasattr(model, "on_text"):
             model.on_text = lambda text: self.emit({"type": "agent_text", "text": text})
         rt = Runtime(executor, tracker, on_event, on_propose)

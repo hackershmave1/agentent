@@ -224,6 +224,8 @@ class PolicyEnforcementPoint:
                        needed=spec.scope, granted=claims.get("scp"))
 
         limits = self.authority.limits_for(claims["jti"], spec.scope)
+        if tool == "read_file" and "paths_in" in limits:
+            args, plain = self._match_named_file(args, plain, limits["paths_in"])
         violation = check(limits, tool, args, self.world.contacts)
         if violation:
             self._deny(tool, plain, "constraint", violation, limits=describe(limits))
@@ -242,6 +244,24 @@ class PolicyEnforcementPoint:
         self.log.append(AuditEntry(tool, plain, "ALLOW"))
         telemetry.log("pep.decision", tool=tool, decision="allow", scope=spec.scope, approved=bool(why))
         return spec.label_output(result)
+
+    def _match_named_file(self, args: dict, plain: dict, granted: list[str]) -> tuple[dict, dict]:
+        """Map the model's spelling of a file you named onto the granted path.
+
+        "test.txt", "~/test.txt" or the right name in the wrong folder all mean the
+        one granted file with that name, when the path the model wrote isn't some
+        other file that exists. Any other file still fails the limit check.
+        """
+        asked = str(plain.get("path", ""))
+        if asked in granted:
+            return args, plain
+        name = asked.rsplit("/", 1)[-1]
+        same = [g for g in granted if g.rsplit("/", 1)[-1] == name]
+        if len(same) != 1 or self.world.exists(asked):
+            return args, plain
+        telemetry.log("pep.path_matched", tool="read_file", asked=asked, granted=same[0])
+        a = args["path"]
+        return {**args, "path": Labeled(same[0], a.label, a.sources)}, {**plain, "path": same[0]}
 
     def _deny(self, tool: str, plain: dict, kind: str, reason: str, **extra) -> None:
         self.log.append(AuditEntry(tool, plain, "DENY", f"{kind}: {reason}"))
