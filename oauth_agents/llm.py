@@ -22,7 +22,8 @@ from typing import Any
 from . import telemetry
 from .classifier import SYSTEM as CLASSIFIER_SYSTEM
 from .classifier import ClassificationError, IntentClassification, classifier_input, parse_classification, strict_schema
-from .pep import Denied, ToolError
+from .loop import AgentLoop, Call, Reply
+from .pep import Denied, ToolError  # noqa: F401 (callers import them from here)
 
 DEFAULT_MODEL = os.environ.get("OAUTH_POC_MODEL", "claude-opus-5-5")
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -150,68 +151,38 @@ class _Caller:
         return resp
 
 
-class ClaudeModel:
-    """The agent. Same run(request, runtime) interface as the scripted NaiveModel."""
+class ClaudeModel(AgentLoop):
+    """The agent on the Anthropic Messages API: an adapter for the shared agent loop (loop.py)."""
 
     def __init__(self, client=None, model: str = DEFAULT_MODEL, gullible: bool = False,
                  fallbacks: bool = True, effort: str = "medium", max_turns: int = 15):
+        super().__init__(SYSTEM + (GULLIBLE if gullible else ""), max_turns)
         self.caller = _Caller(client, model, fallbacks)
-        self.system = SYSTEM + (GULLIBLE if gullible else "")
         self.effort = effort
-        self.max_turns = max_turns
-        self.final_text = ""
-        self.stopped = ""
-        self.on_text = None  # called with text the model writes before its tool calls (chat UI)
-        self.chat_only = False  # no token for this request: send no tools at all
-        self.grant_note = ""    # what this message's token allows (files, recipients), in words
-        self.no_token_reason = ""  # why the app issued no token, when chat_only
 
-    def run(self, request: str, rt, history: list[dict] | tuple = ()) -> None:
-        # Earlier turns come back as plain text: their tool results and tokens are gone.
-        messages: list[dict] = [{"role": h["role"], "content": h["text"]} for h in history]
-        messages.append({"role": "user", "content": request})
-        system = self.system + now_note() + (chat_only_note(self.no_token_reason) if self.chat_only else self.grant_note)
-        extra = {} if self.chat_only else {"tools": TOOL_DEFS}
-        for _ in range(self.max_turns):
-            resp = self.caller.create(system=system, messages=messages,
-                                      output_config={"effort": self.effort}, **extra)
-            if resp.stop_reason == "refusal":
-                details = getattr(resp, "stop_details", None)
-                self.stopped = f"refused ({getattr(details, 'category', None) or 'no category'})"
-                return
-            # Append the whole content unchanged (thinking blocks included): the
-            # history must stay append-only.
-            messages.append({"role": "assistant", "content": resp.content})
-            if resp.stop_reason == "pause_turn":
-                continue
-            tool_uses = [b for b in resp.content if b.type == "tool_use"]
-            if not tool_uses:
-                self.final_text = " ".join(b.text for b in resp.content if b.type == "text").strip()
-                self.stopped = resp.stop_reason
-                return
-            said = " ".join(b.text for b in resp.content if b.type == "text").strip()
-            if said and self.on_text:
-                self.on_text(said)
-            results = []
-            if hasattr(rt, "start_batch"):
-                rt.start_batch(len(tool_uses))
-            for tu in tool_uses:  # all results go back in one user message
-                results.append(self._run_tool(rt, tu))
-            messages.append({"role": "user", "content": results})
-        self.stopped = "turn limit"
+    def begin(self, system: str, history: list[dict], request: str) -> list:
+        return [*({"role": h["role"], "content": h["text"]} for h in history), {"role": "user", "content": request}]
 
-    @staticmethod
-    def _run_tool(rt, tu) -> dict:
-        args = tu.input if isinstance(tu.input, dict) else json.loads(tu.input)
-        try:
-            out = rt.call(tu.name, **args)
-            return {"type": "tool_result", "tool_use_id": tu.id, "content": json.dumps(out, default=str)[:20000]}
-        except ToolError as d:  # the call was allowed; the tool itself failed
-            return {"type": "tool_result", "tool_use_id": tu.id, "is_error": True, "content": f"Tool error: {d.reason}"}
-        except Denied as d:
-            return {"type": "tool_result", "tool_use_id": tu.id, "is_error": True, "content": denied_text(d)}
-        except Exception as e:  # unknown tool, missing file, bad arguments
-            return {"type": "tool_result", "tool_use_id": tu.id, "is_error": True, "content": f"Error: {e}"}
+    def ask(self, convo: list, system: str, tools: list[dict]) -> Reply:
+        resp = self.caller.create(system=system, messages=convo, output_config={"effort": self.effort},
+                                  **({"tools": tools} if tools else {}))
+        if resp.stop_reason == "refusal":
+            details = getattr(resp, "stop_details", None)
+            return Reply(refused=f"refused ({getattr(details, 'category', None) or 'no category'})")
+        # Append the whole content unchanged (thinking blocks included): the history must stay append-only.
+        convo.append({"role": "assistant", "content": resp.content})
+        if resp.stop_reason == "pause_turn":
+            return Reply(again=True)
+        calls = [Call(b.id, b.name, b.input if isinstance(b.input, dict) else json.loads(b.input))
+                 for b in resp.content if b.type == "tool_use"]
+        text = " ".join(b.text for b in resp.content if b.type == "text").strip()
+        return Reply(text=text, calls=calls, finish=resp.stop_reason)
+
+    def give_results(self, convo: list, outcomes) -> None:
+        # All results go back in one user message.
+        convo.append({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": call.id, "content": text, **({"is_error": True} if error else {})}
+            for call, text, error in outcomes]})
 
 
 DEFAULT_CLASSIFIER_MODEL = os.environ.get("OAUTH_POC_CLASSIFIER_MODEL", "claude-haiku-5-5")

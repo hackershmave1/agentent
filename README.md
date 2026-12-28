@@ -388,8 +388,10 @@ I first wrote this framework in July 2025 and revised it in December 2026. It wa
 | `oauth_agents/catalog.py` | The tool catalog: each tool's scope, audience, model schema, risk, outbound fields and words, in one entry |
 | `oauth_agents/world.py` | The fake account and its lethal-trifecta tools |
 | `oauth_agents/agent.py` | The scripted agent and the runtime that hosts any agent |
-| `oauth_agents/llm.py` | Real Claude agent loop and classifier |
-| `oauth_agents/openrouter.py` | The same agent loop and classifier over OpenRouter |
+| `oauth_agents/loop.py` | The agent loop, written once: system prompt, tools, each call through the runtime, refusals as text, turn limit |
+| `oauth_agents/llm.py` | The Claude adapter for the agent loop, and the Claude classifier |
+| `oauth_agents/openrouter.py` | The OpenRouter adapter for the agent loop, and the classifier over OpenRouter |
+| `oauth_agents/request.py` | A protected request end to end: classify, token, what it covers, enforce, revoke |
 | `oauth_agents/display.py` | Color-coded terminal output |
 | `oauth_agents/scenarios.py` | The seven scenarios |
 | `oauth_agents/checks.py` | Property checks on the classifier, tokens, limits and approvals |

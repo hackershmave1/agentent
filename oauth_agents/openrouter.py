@@ -26,8 +26,8 @@ from . import telemetry
 from .classifier import SYSTEM as CLASSIFIER_SYSTEM
 from .classifier import ClassificationError, IntentClassification, classifier_input, parse_classification, strict_schema
 from .catalog import model_tools
-from .llm import GULLIBLE, SYSTEM, chat_only_note, denied_text, now_note
-from .pep import Denied, ToolError
+from .llm import GULLIBLE, SYSTEM
+from .loop import AgentLoop, Call, Reply
 
 API = "https://openrouter.ai/api/v1"
 
@@ -114,62 +114,40 @@ class _Caller:
         return resp
 
 
-class OpenRouterModel:
-    """The agent over OpenRouter. Same run(request, runtime) interface as the others."""
+class OpenRouterModel(AgentLoop):
+    """The agent over OpenRouter's Chat Completions API: an adapter for the shared agent loop (loop.py)."""
+
+    flavor = "openai"
 
     def __init__(self, model: str, gullible: bool = False, transport: Transport | None = None, max_turns: int = 15):
+        super().__init__(SYSTEM + (GULLIBLE if gullible else ""), max_turns)
         self.caller = _Caller(model, transport)
-        self.system = SYSTEM + (GULLIBLE if gullible else "")
-        self.max_turns = max_turns
-        self.final_text = ""
-        self.stopped = ""
-        self.on_text = None  # called with text the model writes before its tool calls (chat UI)
-        self.chat_only = False  # no token for this request: send no tools at all
-        self.grant_note = ""    # what this message's token allows (files, recipients), in words
-        self.no_token_reason = ""  # why the app issued no token, when chat_only
 
-    def run(self, request: str, rt, history: list[dict] | tuple = ()) -> None:
-        system = self.system + now_note() + (chat_only_note(self.no_token_reason) if self.chat_only else self.grant_note)
-        # Earlier turns come back as plain text: their tool results and tokens are gone.
-        messages: list[dict] = [{"role": "system", "content": system},
-                                *({"role": h["role"], "content": h["text"]} for h in history),
-                                {"role": "user", "content": request}]
-        extra = {} if self.chat_only else {"tools": OPENAI_TOOLS}
-        for _ in range(self.max_turns):
-            resp = self.caller.chat(messages, **extra)
-            choice = resp["choices"][0]
-            msg = choice["message"]
-            # Keep the assistant message as returned (including any reasoning
-            # fields), so the conversation stays append-only.
-            messages.append({k: v for k, v in msg.items() if v is not None})
-            calls = msg.get("tool_calls") or []
-            if not calls:
-                self.final_text = (msg.get("content") or "").strip()
-                self.stopped = choice.get("finish_reason") or "stop"
-                return
-            if (msg.get("content") or "").strip() and self.on_text:
-                self.on_text(msg["content"].strip())
-            if hasattr(rt, "start_batch"):
-                rt.start_batch(len(calls))
-            for call in calls:
-                messages.append({"role": "tool", "tool_call_id": call["id"], "content": self._run_tool(rt, call)})
-        self.stopped = "turn limit"
+    def begin(self, system: str, history: list[dict], request: str) -> list:
+        return [{"role": "system", "content": system},
+                *({"role": h["role"], "content": h["text"]} for h in history),
+                {"role": "user", "content": request}]
 
-    @staticmethod
-    def _run_tool(rt, call: dict) -> str:
-        fn = call["function"]
-        try:
-            args = json.loads(fn.get("arguments") or "{}")
-        except json.JSONDecodeError:
-            return "Error: the tool arguments were not valid JSON."
-        try:
-            return json.dumps(rt.call(fn["name"], **args), default=str)[:20000]
-        except ToolError as d:  # the call was allowed; the tool itself failed
-            return f"Tool error: {d.reason}"
-        except Denied as d:
-            return denied_text(d)
-        except Exception as e:  # unknown tool, missing file, bad arguments
-            return f"Error: {e}"
+    def ask(self, convo: list, system: str, tools: list[dict]) -> Reply:
+        resp = self.caller.chat(convo, **({"tools": tools} if tools else {}))
+        choice = resp["choices"][0]
+        msg = choice["message"]
+        # Keep the assistant message as returned (including any reasoning fields), so the conversation stays
+        # append-only.
+        convo.append({k: v for k, v in msg.items() if v is not None})
+        calls = []
+        for c in msg.get("tool_calls") or []:
+            fn = c["function"]
+            try:
+                calls.append(Call(c["id"], fn["name"], json.loads(fn.get("arguments") or "{}")))
+            except json.JSONDecodeError:
+                calls.append(Call(c["id"], fn["name"], bad_args="Error: the tool arguments were not valid JSON."))
+        return Reply(text=(msg.get("content") or "").strip(), calls=calls,
+                     finish=choice.get("finish_reason") or "stop")
+
+    def give_results(self, convo: list, outcomes) -> None:
+        for call, text, _error in outcomes:
+            convo.append({"role": "tool", "tool_call_id": call.id, "content": text})
 
 
 class OpenRouterClassifier:
