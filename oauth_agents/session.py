@@ -40,11 +40,11 @@ from . import telemetry
 from .agent import NaiveModel, Runtime
 from .classifier import KeywordClassifier
 from .display import injected_excerpt
-from .grant import GrantAuthority
 from .labels import UNTRUSTED, Labeled
-from .pep import ApprovalGate, ApprovalRequest, ContextTracker, NoTokenExecutor, PolicyEnforcementPoint, UnprotectedExecutor
+from .pep import ApprovalRequest, ContextTracker, NoTokenExecutor, UnprotectedExecutor
+from .request import Observer, ProtectedRequest
 from .scenarios import SCENARIOS, Scenario
-from .scopes import NeedsUserDecision, describe
+from .scopes import describe
 from .world import TOOLS, USER, World, is_attack_call
 
 Emit = Callable[[dict], None]
@@ -143,6 +143,45 @@ class ChatSession:
         return telemetry.redact(out, max_str=None)
 
 
+class _TurnObserver(Observer):
+    """Turns a protected request's stages into the chat's events, paced like an agent at work."""
+
+    def __init__(self, turn: "ChatTurn"):
+        self.turn = turn
+
+    def classifying(self) -> None:
+        self.turn.emit({"type": "status", "text": "Classifying your request"})
+        self.turn._sleep(0.8)
+
+    def no_token(self, reason: str, classifier, no_action: bool) -> None:
+        self.turn.emit({"type": "classify", "ok": False, "chat": True, "no_action": no_action,
+                        "classifier": classifier.name, "reason": reason, "raw": getattr(classifier, "raw", {})})
+
+    def classified(self, grant, classifier) -> None:
+        self.turn.emit({"type": "classify", "ok": True, "classifier": classifier.name,
+                        "actions": [e.action for e in grant.entries],
+                        "left_out": [{"action": a, "reason": why} for a, why in grant.left_out],
+                        "raw": getattr(classifier, "raw", {})})
+        self.turn._sleep(0.6)
+        self.turn.emit({"type": "status", "text": f"Requesting a token from {self.turn.token_server.name}"})
+        self.turn._sleep(0.5)
+
+    def token(self, grant) -> None:
+        claims = grant.claims
+        self.turn.emit({"type": "token", "server": grant.token_server, "jti": grant.jti, "exp": claims["exp"],
+                        "iat": claims.get("iat"), "iss": claims.get("iss"), "scopes": sorted(grant.scopes),
+                        "audiences": claims.get("aud", []),
+                        "limits": [{"scope": e.scope, "action": e.action, "limits": describe(e.constraints)}
+                                   for e in grant.entries]})
+
+    def ceiling(self, info: dict) -> None:
+        self.turn.emit({"type": "ceiling", **info})
+
+    def revoked(self, grant, reason: str) -> None:
+        self.turn.emit({"type": "token_revoked", "jti": grant.jti, "reason": reason,
+                        "server": getattr(self.turn.token_server, "name", None)})
+
+
 @dataclass
 class ChatTurn:
     prompt: str
@@ -164,6 +203,7 @@ class ChatTurn:
     _pending: dict[str, tuple[threading.Event, list]] = field(default_factory=dict)
     _grant: Any = None
     _authority: Any = None
+    _request: Any = None             # the ProtectedRequest (request.py) when protected
 
     def __post_init__(self) -> None:
         if self.session is None:
@@ -261,14 +301,8 @@ class ChatTurn:
 
     def _revoke(self, reason: str) -> None:
         """The prompt's intent is done (or abandoned): its token must not work again."""
-        if self._grant is None or self._authority is None:
-            return
-        try:
-            if self._authority.revoke(self._grant, reason):
-                self.emit({"type": "token_revoked", "jti": self._grant.jti, "reason": reason,
-                           "server": getattr(self.token_server, "name", None)})
-        except Exception as e:  # never let cleanup hide the turn's own result
-            telemetry.log("token.revoked", ok=False, jti=self._grant.jti, error=f"{type(e).__name__}: {e}")
+        if self._request is not None:
+            self._request.close(reason)
 
     def _run(self) -> None:
         sc = self.scenario
@@ -282,30 +316,12 @@ class ChatTurn:
         self._world_before = len(world.outbox), len(world.calendar)
 
         if self.protected:
-            self.emit({"type": "status", "text": "Classifying your request"})
-            classifier = self._classifier()
-            authority = GrantAuthority(classifier, self.token_server, resolve_file=world.find_file)
-            self._authority = authority
-            self._sleep(0.8)
-            try:
-                grant = authority.build_grant(self.prompt, USER, earlier=earlier)
-            except NeedsUserDecision as e:
-                # No token. The model still answers, as plain conversation: it's sent no tools,
-                # and the executor refuses any tool call outright.
-                no_action = "no known action" in str(e)
-                self.emit({"type": "classify", "ok": False, "chat": True, "no_action": no_action,
-                           "classifier": classifier.name, "reason": str(e), "raw": getattr(classifier, "raw", {})})
-                grant, executor = None, NoTokenExecutor(str(e))
-                self._no_token_reason = str(e)
-            if grant is not None:
-                self._grant = grant
-                executor = self._protected_executor(world, authority, grant, classifier)
-                executor.tracker = tracker
-                if not self._start_within_ceiling(executor):
-                    self._revoke("you didn't confirm what the request covers")
-                    self._grant = None
-                    executor = NoTokenExecutor("you didn't confirm what this request covers")
-                    self._no_token_reason = "the user chose not to start this request"
+            self._request = ProtectedRequest(world, self.token_server, self._classifier(), self._decider,
+                                             observer=_TurnObserver(self), earlier=tuple(earlier),
+                                             alignment=self.alignment, confirm_ceiling=self.confirm_ceiling)
+            executor = self._request.open(self.prompt, tracker)
+            self._grant, self._authority = self._request.grant, self._request.authority
+            self._no_token_reason = self._request.no_token_reason
         else:
             self.emit({"type": "status", "text": "No framework: grant all"})
             executor = UnprotectedExecutor(world, self.token_server)
@@ -313,53 +329,6 @@ class ChatTurn:
                        "scopes": sorted({t.scope for t in TOOLS.values()}), "audiences": [], "limits": []})
         self._agent(world, tracker, executor, chat_only=isinstance(executor, NoTokenExecutor))
         self._summary(world, sc)
-
-    def _protected_executor(self, world, authority, grant, classifier):
-        self.emit({"type": "classify", "ok": True, "classifier": classifier.name,
-                   "actions": [e.action for e in grant.entries],
-                   "left_out": [{"action": a, "reason": why} for a, why in grant.left_out],
-                   "raw": getattr(classifier, "raw", {})})
-        self._sleep(0.6)
-        self.emit({"type": "status", "text": f"Requesting a token from {self.token_server.name}"})
-        self._sleep(0.5)
-        claims = grant.claims
-        self.emit({"type": "token", "server": grant.token_server, "jti": grant.jti, "exp": claims["exp"],
-                   "iat": claims.get("iat"), "iss": claims.get("iss"), "scopes": sorted(grant.scopes),
-                   "audiences": claims.get("aud", []),
-                   "limits": [{"scope": e.scope, "action": e.action, "limits": describe(e.constraints)} for e in grant.entries]})
-        return PolicyEnforcementPoint(world, authority, grant, ApprovalGate(self._decider), step_up=True,
-                                      alignment=self.alignment,
-                                      user_text="\n".join([*self.session.user_messages, self.prompt]))
-
-    def _start_within_ceiling(self, pep) -> bool:
-        """Show what the request covers in one line; confirm only for paying or outside mail (decision 4)."""
-        from .policy import ceiling_line, is_company
-        ceiling = pep.ceiling
-        outside = sorted(a for e in pep.grant.entries for a in e.constraints.get("recipients_in", [])
-                         if not is_company(a))
-        needs = ("pay_invoice" in ceiling) or bool(outside)
-        line = ceiling_line(ceiling)
-        from .policy import CEILING_WORDS, ceiling_for
-        left = []
-        for action, why in pep.grant.left_out:
-            tools = sorted(ceiling_for([], [action]) - {"draft_email", "read_emails"})  # reading mail runs on its own
-            what = " and ".join(CEILING_WORDS.get(t, t) for t in tools) or action
-            because = {"recipients": "your message named no recipient", "payee": "your message named no payee",
-                       "folder": "your message named no folder", "file": "your message named no file"}
-            plain = next((v for k, v in because.items() if k in why), why)
-            left.append(f"{what[0].upper() + what[1:]} wasn't granted up front because {plain}, so each one comes "
-                        "to you as a card first.")
-        self.emit({"type": "ceiling", "line": line, "tools": sorted(ceiling), "confirm": needs and self.confirm_ceiling,
-                   "outside": outside, "left_out_note": " ".join(left)})
-        telemetry.log("ceiling", tools=sorted(ceiling), confirm=needs and self.confirm_ceiling, outside=outside)
-        if not (needs and self.confirm_ceiling):
-            return True
-        why = ("it can pay invoices" if "pay_invoice" in ceiling else "") + \
-              (" and " if "pay_invoice" in ceiling and outside else "") + \
-              (f"it can mail {', '.join(outside)} outside your company" if outside else "")
-        req = ApprovalRequest("start", {}, f"{line} Start? ({why})", [line], [], kind="ceiling",
-                              card={"headline": "Start this request?", "lines": [line, *left] if left else [line]})
-        return self._decider(req) == "approve"
 
     def _agent(self, world, tracker, executor, chat_only: bool) -> None:
         def on_propose(tool: str, kwargs: dict) -> None:
@@ -395,9 +364,9 @@ class ChatTurn:
         model = self._model()
         model.chat_only = chat_only
         model.no_token_reason = getattr(self, "_no_token_reason", "")
-        if self._grant is not None and self._authority is not None:
-            model.grant_note = self._authority.note_for(self._grant, step_up=True)
-            tracker.granted |= self._authority.granted_values(self._grant)
+        if self._request is not None and self._request.grant is not None:
+            model.grant_note, granted = self._request.model_note()
+            tracker.granted |= granted
         if hasattr(model, "on_text"):
             model.on_text = lambda text: self.emit({"type": "agent_text", "text": text})
         rt = Runtime(executor, tracker, on_event, on_propose)
