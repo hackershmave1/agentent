@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pydantic import ValidationError
 
 from oauth_agents import config, telemetry
-from oauth_agents.alignment import AlignmentRequest, KeywordChecker, ModelChecker
+from oauth_agents.alignment import AlignmentRequest, KeywordChecker, ModelChecker, schema_id
 
 CHECKER = None
 MAX_BODY = 64 * 1024
@@ -44,7 +44,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            return self._send(200, {"ok": True, "checker": CHECKER.name})
+            return self._send(200, {"ok": True, "checker": CHECKER.name, "schema": schema_id(), "pid": os.getpid()})
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -57,7 +57,8 @@ class Handler(BaseHTTPRequestHandler):
             req = AlignmentRequest.model_validate_json(self.rfile.read(n))
         except ValidationError as e:
             telemetry.log("alignment.rejected", errors=e.error_count())
-            return self._send(400, {"error": "the request isn't an AlignmentRequest", "errors": e.error_count()})
+            return self._send(400, {"error": "the request isn't an AlignmentRequest", "errors": e.error_count(),
+                                    "schema": schema_id()})
         try:
             v = CHECKER.check(req)
         except Exception as e:

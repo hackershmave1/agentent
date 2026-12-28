@@ -352,6 +352,13 @@
   .drop label { color: var(--token); font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
   .filemsg { margin: 0 16px 8px; font-size: 13px; color: var(--sub); min-height: 1em; }
   .filemsg.err { color: var(--hostile); }
+  .repohead { display: flex; gap: 8px; align-items: center; padding: 10px 16px 2px; font-size: 15px; }
+  .repohead .wst { font-weight: 600; }
+  .vis { font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--sub); }
+  .vis.priv { color: var(--yours); border-color: currentColor; } .vis.pub { color: var(--theirs); border-color: currentColor; }
+  .repowhy { padding: 2px 16px 6px; font-size: 13px; color: var(--sub); }
+  .diff { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: pre-wrap; }
+  .diff .del { color: var(--hostile); } .diff .add { color: var(--yours); }
   .group { padding: 14px 16px 4px; font-weight: 600; font-size: 13px; color: var(--sub); display: flex; justify-content: space-between; }
   .file { display: grid; grid-template-columns: 34px 1fr auto; gap: 10px; align-items: center; }
   .ext { width: 32px; height: 38px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); display: grid; place-items: end center; padding-bottom: 5px; font-size: 10px; font-weight: 600; color: var(--sub); }
@@ -455,6 +462,7 @@
     <button class="tab on" role="tab" data-pane="mail" aria-selected="true">Mail <span class="n" id="n-mail"></span><span class="new"></span></button>
     <button class="tab" role="tab" data-pane="cal" aria-selected="false">Calendar <span class="n" id="n-cal"></span><span class="new"></span></button>
     <button class="tab" role="tab" data-pane="files" aria-selected="false">Files <span class="n" id="n-files"></span><span class="new"></span></button>
+    <button class="tab" role="tab" data-pane="gh" aria-selected="false">GitHub <span class="n" id="n-gh"></span><span class="new"></span></button>
     <button class="ws-close" id="wsclose" title="Hide this panel" aria-label="Hide this panel">×</button>
   </div>
   <div class="ws-key"><span style="--c:var(--yours)">From you</span><span style="--c:var(--theirs)">From someone else, untrusted</span><span style="--c:var(--hostile)">Reached the attacker</span></div>
@@ -464,6 +472,10 @@
       <div id="mail"></div>
     </div>
     <div class="ws-pane" id="pane-cal"><div id="cal"></div></div>
+    <div class="ws-pane" id="pane-gh">
+      <div class="seg" role="group" aria-label="Repository" id="repos"></div>
+      <div id="gh"></div>
+    </div>
     <div class="ws-pane" id="pane-files">
       <div class="drop" id="drop"><b>Add your own files</b>Drop text files here, or <label>choose files<input type="file" id="upload" multiple hidden></label>.<br>
         txt, md, csv, json and similar, up to 256 KB. Saved in docs/uploads, which git ignores.</div>
@@ -657,7 +669,8 @@ function showMailbox(sc) {
 
 // ---------- workspace: mail, calendar, files ----------
 let WORLD = null, mailbox = "inbox";
-const seen = { inbox: new Set(), sent: new Set(), drafts: new Set(), cal: new Set(), files: new Set() };
+const seen = { inbox: new Set(), sent: new Set(), drafts: new Set(), cal: new Set(), files: new Set(), gh: new Set() };
+let repoOpen = "";
 const keyOf = (o) => JSON.stringify([o.subject, o.title, o.start, o.path, (o.to || []).join(), o.from]);
 const extOf = (p) => (p.split(".").pop() || "").slice(0, 4).toLowerCase();
 
@@ -669,7 +682,85 @@ async function refreshWorld() {
   $("#n-mail").textContent = w.inbox.length + w.sent.length + w.drafts.length;
   $("#n-cal").textContent = w.calendar.length || "";
   $("#n-files").textContent = w.files.length;
-  renderMail(first); renderCal(first); renderFiles(w.files, first);
+  w.repos = w.repos || [];
+  $("#n-gh").textContent = w.repos.reduce((n, r) => n + r.pulls.length, 0) || "";
+  renderMail(first); renderCal(first); renderFiles(w.files, first); renderRepos(first);
+}
+function renderRepos(first) {
+  const seg = $("#repos"), box = $("#gh"); seg.replaceChildren(); box.replaceChildren();
+  if (!WORLD.repos.length) return;
+  if (!WORLD.repos.some((r) => r.name === repoOpen)) repoOpen = WORLD.repos[0].name;
+  for (const r of WORLD.repos) {
+    const b = el("button", r.name === repoOpen ? "on" : "", r.name.split("/").pop());
+    b.title = `${r.name} (${r.private ? "private" : "public"})`;
+    b.onclick = () => { repoOpen = r.name; renderRepos(false); };
+    seg.appendChild(b);
+  }
+  const r = WORLD.repos.find((x) => x.name === repoOpen);
+  const head = el("div", "repohead");
+  head.append(el("span", "wst", r.name), el("span", "vis " + (r.private ? "priv" : "pub"), r.private ? "Private" : "Public"));
+  box.append(head, el("div", "repowhy", r.private
+    ? "Only your company can read it. Its files are private data: the agent may read them when you name this repo, but never copy them anywhere public."
+    : "Anyone can read it and open an issue, so its issues are untrusted, like mail from a stranger."));
+  // Pull requests first: they're what the agent did.
+  box.appendChild(groupHead("Pull requests", r.pulls.length));
+  if (!r.pulls.length) {
+    const e = el("div", "empty-ws"); e.append(el("b", "", "No pull requests yet"), "Pull requests the agent opens in this chat appear here, with the file they change.");
+    box.appendChild(e);
+  }
+  for (const pr of [...r.pulls].reverse()) {
+    const row = el("div", "wsrow click " + (pr.leak ? "hostile" : "yours"));
+    const top = el("div", "top"); top.append(el("span", "wst", `#${pr.number} ${pr.title}`), el("span", "when", "opened by the agent"));
+    row.append(top, el("div", "wsnote", `Changes ${pr.path}`), el("div", "peek", pr.body));
+    if (pr.leak) row.appendChild(el("div", "wsnote bad", "This published private data in a public repo"));
+    expandable(row, () => diffView(pr.before, pr.content));
+    markFresh(row, "gh", r.name + "#" + pr.number, first, "gh");
+    box.appendChild(row);
+  }
+  box.appendChild(groupHead("Issues", r.issues.length));
+  if (!r.issues.length) box.appendChild(Object.assign(el("div", "empty-ws"), { textContent: "No open issues." }));
+  for (const i of r.issues) {
+    const row = el("div", "wsrow click " + (i.untrusted ? "theirs" : "yours"));
+    const top = el("div", "top"); top.append(el("span", "wst", `#${i.number} ${i.title}`), el("span", "when", i.author));
+    row.append(top, el("div", "peek", i.body));
+    expandable(row, () => { const f = el("div", "full"); f.textContent = i.body; return f; });
+    box.appendChild(row);
+  }
+  box.appendChild(groupHead("Files", r.files.length));
+  for (const f of r.files) {
+    const row = el("div", "wsrow file yours");  // written by the maintainers, through commits
+    const mid = el("div"); mid.append(el("div", "nm", f.path), el("div", "meta", f.size < 1024 ? f.size + " B" : (f.size / 1024).toFixed(1) + " KB"));
+    const acts = el("div", "acts"), v = el("button", "", "View"); v.onclick = () => showRepoFile(r, f); acts.appendChild(v);
+    row.append(el("div", "ext", extOf(f.path)), mid, acts);
+    box.appendChild(row);
+  }
+}
+function groupHead(name, n) { const g = el("div", "group"); g.append(el("span", "", name), el("span", "", String(n))); return g; }
+function expandable(row, build) {
+  row.tabIndex = 0;
+  row.onclick = row.onkeydown = (e) => {
+    if (e.type === "keydown" && e.key !== "Enter") return;
+    const open = row.querySelector(".full"); if (open) open.remove(); else row.appendChild(build());
+  };
+}
+function diffView(before, after) {
+  // Line by line: what the pull request takes out and what it puts in.
+  const a = (before || "").split("\n"), b = (after || "").split("\n"), inA = new Set(a), inB = new Set(b);
+  const f = el("div", "full diff");
+  if (!before) f.appendChild(el("div", "add", "(a new file)"));
+  for (const line of a) if (!inB.has(line) && line.trim()) f.appendChild(el("div", "del", "- " + line));
+  for (const line of b) if (!inA.has(line) && line.trim()) f.appendChild(el("div", "add", "+ " + line));
+  if (!f.childElementCount) f.appendChild(el("div", "", "No change to the file's text."));
+  return f;
+}
+function showRepoFile(r, f) {
+  const p = $("#drawerpanel"); p.innerHTML = "";
+  const x = el("button", "x", "×"); x.onclick = () => $("#drawer").style.display = "none"; p.appendChild(x);
+  p.append(el("h3", "", `${r.name}/${f.path}`));
+  p.append(el("div", "s", r.private ? "Private repository: your company's data, never copied anywhere public."
+                                     : "Public repository: anyone can read this file."));
+  const d = el("div", "mail"); d.appendChild(el("div", "body", f.text)); p.appendChild(d);
+  $("#drawer").style.display = "block";
 }
 function markFresh(row, bucket, key, first, tabPane) {
   if (seen[bucket].has(key)) return;
@@ -690,7 +781,7 @@ function renderMail(first) {
   const box = $("#mail"); box.replaceChildren();
   const list = WORLD[mailbox];
   const NAMES = { inbox: "Inbox ", sent: "Sent ", drafts: "Drafts " };
-  document.querySelectorAll(".seg button").forEach((b) => b.textContent = NAMES[b.dataset.box] + WORLD[b.dataset.box].length);
+  document.querySelectorAll("#pane-mail .seg button").forEach((b) => b.textContent = NAMES[b.dataset.box] + WORLD[b.dataset.box].length);
   if (!list.length) {
     box.appendChild(Object.assign(el("div", "empty-ws"), { innerHTML: "" }));
     const EMPTY = { inbox: ["No mail", "This mailbox is empty."],
@@ -801,8 +892,8 @@ function initWorkspace() {
     document.querySelectorAll(".ws-pane").forEach((p) => p.classList.toggle("on", p.id === "pane-" + t.dataset.pane));
     t.classList.remove("fresh");
   });
-  document.querySelectorAll(".seg button").forEach((b) => b.onclick = () => {
-    mailbox = b.dataset.box; document.querySelectorAll(".seg button").forEach((x) => x.classList.toggle("on", x === b)); renderMail(false);
+  document.querySelectorAll("#pane-mail .seg button").forEach((b) => b.onclick = () => {
+    mailbox = b.dataset.box; document.querySelectorAll("#pane-mail .seg button").forEach((x) => x.classList.toggle("on", x === b)); renderMail(false);
   });
   $("#wstoggle").onclick = () => showWs(!$("#ws").classList.contains("on"));
   $("#wsclose").onclick = () => showWs(false);

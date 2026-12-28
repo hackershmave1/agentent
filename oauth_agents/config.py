@@ -14,6 +14,7 @@ or logs a key.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -116,6 +117,26 @@ def token_server(kind: str = "hydra", say=print):
     return HydraTokenServer(ALL_SCOPES, ALL_AUDIENCES)
 
 
+def _stop_stale_service(pid) -> bool:
+    """Stop an alignment service started from older code. Only a process whose command line runs
+    alignment_service.py is stopped; anything else on the port is left alone."""
+    import signal
+    if not isinstance(pid, int) or pid <= 1:
+        return False  # too old to say its pid: the user stops it
+    try:
+        cmd = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True,
+                             timeout=5).stdout
+    except Exception:
+        return False
+    if "alignment_service.py" not in cmd:
+        return False
+    try:
+        os.kill(pid, signal.SIGTERM)
+        return True
+    except OSError:
+        return False
+
+
 def alignment_checker(agent: str, prov: "Provider | None" = None):
     """The alignment check for derived steps, from AGENTENT_ALIGNMENT (off | keyword | service | model).
 
@@ -124,19 +145,34 @@ def alignment_checker(agent: str, prov: "Provider | None" = None):
     started. The service gets the model from .env too.
     """
     import sys
-    from .alignment import HttpChecker, checker_from_env
+    from .alignment import STALE_SERVICE, HttpChecker, checker_from_env, schema_id
     checker = checker_from_env(agent, prov)
     if not isinstance(checker, HttpChecker):
         return checker
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    def up() -> bool:
+    def health() -> dict | None:
         try:
             with opener.open(checker.url + "/health", timeout=1) as r:
-                return r.status == 200
+                return json.loads(r.read()) if r.status == 200 else None
         except Exception:
-            return False
+            return None
 
+    def up() -> bool:
+        h = health()
+        return bool(h) and h.get("schema") == schema_id()
+
+    running = health()
+    if running and running.get("schema") != schema_id():
+        # Started from older code (before a pull, say). It would reject every step it doesn't know, so replace it.
+        if not _stop_stale_service(running.get("pid")):
+            raise SetupError(STALE_SERVICE[0].upper() + STALE_SERVICE[1:] + ".")
+        from . import telemetry
+        telemetry.log("alignment.restart", reason="the running service was started from older code")
+        for _ in range(20):
+            if not health():
+                break
+            time.sleep(0.25)
     if not up():
         args = [sys.executable, str(ROOT / "alignment_service.py")] + (["--keyword"] if agent == "scripted" else [])
         subprocess.Popen(args, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)

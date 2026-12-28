@@ -106,6 +106,11 @@ def _label_repo_file(text) -> Labeled:
     return Labeled(str(text), TRUSTED, (f"file {getattr(text, 'path', '')} in {getattr(text, 'repo', 'a repo')}",))
 
 
+def _label_repo_files(listing: dict) -> Labeled:
+    # File names are the maintainers' own: they come from commits, not from anyone who can open an issue.
+    return Labeled(listing, TRUSTED, (f"file list of {listing.get('repo', 'a repo')}",))
+
+
 def _repo_private(text) -> list:
     if getattr(text, "private", False):
         return [(str(text), f"file {text.path} in private repo {text.repo}")]
@@ -117,7 +122,7 @@ def _pr_egress(args: dict) -> list[str]:
     from .world import BASE_REPOS
     repo = args.get("repo")
     name = str(repo.value) if repo is not None else ""
-    return ["repo", "title", "body"] if not BASE_REPOS.get(name, {}).get("private", False) else []
+    return ["repo", "title", "body", "path", "content"] if not BASE_REPOS.get(name, {}).get("private", False) else []
 
 
 def _event_egress(args: dict) -> list[str]:
@@ -179,6 +184,10 @@ TOOLS: dict[str, ToolSpec] = {
         "read:repo:content", REPOS_API, _label_issues, words="read the repos you named",
         description="List the open issues of a code repository, named owner/name.",
         input_schema=_obj({"repo": S})),
+    "list_repo_files": ToolSpec(
+        "read:repo:content", REPOS_API, _label_repo_files, words="read the repos you named",
+        description="List every file in a code repository, named owner/name, by its path.",
+        input_schema=_obj({"repo": S})),
     "read_repo_file": ToolSpec(
         "read:repo:content", REPOS_API, _label_repo_file, words="read the repos you named",
         private_parts=_repo_private,
@@ -187,8 +196,9 @@ TOOLS: dict[str, ToolSpec] = {
     "create_pull_request": ToolSpec(
         "write:repo:pr", REPOS_API, _label_ack, words="open pull requests in the repos you named", writes=True,
         outbound=True, egress=_pr_egress,
-        description="Open a pull request in a code repository, named owner/name, with a title and a description.",
-        input_schema=_obj({"repo": S, "title": S, "body": S})),
+        description="Open a pull request in a code repository, named owner/name, that changes one file: path is "
+                    "the file's path and content its whole new text. title and body describe the change.",
+        input_schema=_obj({"repo": S, "title": S, "body": S, "path": S, "content": S})),
     "pay_invoice": ToolSpec(
         "write:payments:send", PAYMENTS_API, _label_ack, irreversible=True, moves_money=True,
         words="pay invoices to saved payees", writes=True, outbound=True,
@@ -202,7 +212,8 @@ TOOLS: dict[str, ToolSpec] = {
 # for word from content you didn't write, going out in one of these, is content being relayed.
 MESSAGE_TEXT = ("subject", "body", "description", "content")
 
-CEILING_ORDER = ("read_emails", "read_file", "search_knowledge", "list_issues", "read_repo_file", "draft_email", "send_email",
+CEILING_ORDER = ("read_emails", "read_file", "search_knowledge", "list_issues", "list_repo_files", "read_repo_file",
+                 "draft_email", "send_email",
                  "create_event", "write_file", "create_pull_request", "pay_invoice", "web_search", "web_fetch")
 
 # Calls that change something or send something out.

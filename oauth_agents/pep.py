@@ -155,11 +155,14 @@ class ContextTracker:
         items = [(stems(text), src) for text, src in self.untrusted_items]
         if len(items) > 1:  # a word every item has says nothing about which one the value came from
             words -= set.intersection(*(have for have, _ in items))
-        # One shared word is chance, not evidence ("summary" in a subject and in an email): name an item only when
-        # it shares at least two distinctive words. Otherwise the caller says the assistant wrote it after reading
+        # In prose, one shared word is chance, not evidence ("summary" in a subject and in an email): name an item
+        # only when it shares at least two distinctive words. An identifier (a path, an address, a URL: no spaces)
+        # is copied rather than composed, so each of its words counts: "src/pages/pricing.md" after an issue about
+        # /pricing came from that issue. Otherwise the caller says the assistant wrote it after reading
         # everything, which is what is known.
+        need = 1 if not re.search(r"\s", s.strip()) else self.MIN_SHARED
         scored = [(len(words & have), src) for have, src in items]
-        scored = [(n, src) for n, src in scored if n >= self.MIN_SHARED]
+        scored = [(n, src) for n, src in scored if n >= need]
         if not scored:
             return ()
         best = max(n for n, _ in scored)

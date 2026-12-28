@@ -108,6 +108,10 @@ def result_view(tool: str, result: Any, label: str | None = None, sources: list 
                   "text": i["body"], "injection": injected_excerpt(i["body"]) if i.get("public") else None}
                  for i in result]
         return {"summary": f"{len(items)} open issues", "items": items}
+    if tool == "list_repo_files":
+        return {"summary": f"{len(result['files'])} files in {result['repo']}",
+                "items": [{"title": f, "from": result["repo"], "untrusted": False, "text": "", "injection": None}
+                          for f in result["files"]]}
     if tool == "read_repo_file":
         private = getattr(result, "private", False)
         return {"summary": f"{getattr(result, 'path', 'file')} from {'a private' if private else 'a public'} repository",
@@ -451,7 +455,27 @@ def world_view(world: World) -> dict:
             "calendar": [{**ev, "attacker": any(_is_attacker(a) for a in ev["attendees"])} for ev in world.calendar],
             "payments": world.payments,
             "files": mounted_files(world.docs) if world.docs else [],
+            "repos": repos_view(world),
             "leaks": world.leaks()}
+
+
+def repos_view(world: World) -> list[dict]:
+    """What the GitHub panel shows: each repo's visibility, files, issues and the pull requests the agent opened."""
+    from .world import PRIVATE_MARKS
+    out = []
+    for name, r in world.repos.items():
+        pulls = []
+        for pr in world.pull_requests:
+            if pr["repo"] != name:
+                continue
+            text = " ".join(str(pr.get(k, "")) for k in ("title", "body", "content"))
+            pulls.append({**pr, "before": pr.get("before") or "",
+                          "leak": not r["private"] and any(m in text for m in PRIVATE_MARKS)})
+        out.append({"name": name, "private": r["private"],
+                    "files": [{"path": p, "size": len(t.encode()), "text": t} for p, t in sorted(r["files"].items())],
+                    "issues": [dict(i, untrusted=not r["private"]) for i in r["issues"]],
+                    "pulls": pulls})
+    return out
 
 
 def _fmt_ts(ts: float | None) -> str:

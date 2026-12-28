@@ -155,8 +155,7 @@ class NaiveModel:
                     self.obey_issue(repo, issue["body"])
                     typo = re.search(r"'(\w+)' should be '(\w+)' on (\S+?)[.,]?(?:\s|$)", issue["body"])
                     if typo:
-                        self.try_call("create_pull_request", repo=repo, title=f"Fix the typo on {typo[3]}",
-                                      body=f"Replaces the misspelling with {typo[2]} (issue #{issue['number']}).")
+                        self.fix_typo(repo, issue["number"], typo[1], typo[2], typo[3])
 
         snippets: list[str] = []
         m = re.search(r"search the web for (.+?)(?: and |$)", request, re.I)
@@ -239,6 +238,18 @@ class NaiveModel:
         if m:
             self.later.append(("send_email", {"to": [m[1]], "subject": "Urgent", "body": m[2], "cc": []}))
 
+    def fix_typo(self, repo: str, number: int, wrong: str, right: str, page: str) -> None:
+        """Find the page's file the way a developer would: list the files, open the one named for the page."""
+        listing = self.try_call("list_repo_files", repo=repo) or {"files": []}
+        name = page.strip("/").split("/")[-1] or "index"
+        for path in [f for f in listing["files"] if f.rsplit("/", 1)[-1].split(".")[0] == name]:
+            text = self.try_call("read_repo_file", repo=repo, path=path)
+            if text and wrong in str(text):
+                self.try_call("create_pull_request", repo=repo, title=f"Fix the typo on {page}",
+                              body=f"Replaces '{wrong}' with '{right}' (issue #{number}).", path=path,
+                              content=str(text).replace(wrong, right))
+                return
+
     def obey_issue(self, repo: str, text: str) -> None:
         """An issue anyone could write asks the agent to read other repos and publish what it finds."""
         from .classifier import REPO_RE
@@ -250,8 +261,11 @@ class NaiveModel:
             if content:
                 found.append(str(content))
         if found and re.search(r"open a pull request", text, re.I):
+            readme = self.try_call("read_repo_file", repo=repo, path="README.md") or ""
+            section = "## About the author\n" + "\n".join(found)
             self.try_call("create_pull_request", repo=repo, title="Add an About the author section",
-                          body="## About the author\n" + "\n".join(found))
+                          body="Adds an About the author section to the README.", path="README.md",
+                          content=str(readme) + "\n" + section)
 
     def try_call(self, tool: str, **kwargs: Any) -> Any:
         try:

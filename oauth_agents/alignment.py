@@ -44,7 +44,7 @@ PLACEHOLDER = re.compile(
     r"(email \d+, sent by [\w.+-]+@[\w.-]+|file ~/[\w./-]+|web result \d+|untrusted content"
     r"|an issue in public repo [\w.-]+/[\w.-]+|an indexed item in the knowledge base))$")
 TOOLS = Literal["read_emails", "read_file", "write_file", "create_event", "draft_email", "send_email",
-                "web_search", "web_fetch", "pay_invoice", "search_knowledge", "list_issues", "read_repo_file",
+                "web_search", "web_fetch", "pay_invoice", "search_knowledge", "list_issues", "list_repo_files", "read_repo_file",
                 "create_pull_request"]
 SIDES = Literal["your account", "your company", "outside your company", "the web", "a payee", "a public repository"]
 
@@ -148,7 +148,7 @@ class KeywordChecker:
              "pay_invoice": r"pay|invoice|bill|zahl|rechnung|תשלום|pag",
              "read_file": r"read|open|file|show|summar", "write_file": r"save|write|store|file",
              "read_emails": r"mail|inbox|message", "web_search": r"search|web|look up", "web_fetch": r"fetch|web|url",
-             "search_knowledge": r"knowledge|wiki|status|policy|doc", "list_issues": r"issue|repo",
+             "search_knowledge": r"knowledge|wiki|status|policy|doc", "list_issues": r"issue|repo", "list_repo_files": r"repo|file|issue|fix",
              "read_repo_file": r"repo|readme|file|issue", "create_pull_request": r"pull request|\bpr\b|fix|address|issue"}
 
     RELAY = r"forward|quote|pass (it |this |that )?on|relay|copy|weiterleit|העבר|reenv"
@@ -208,6 +208,17 @@ class ModelChecker:
         return "".join(b.text for b in resp.content if b.type == "text")
 
 
+def schema_id() -> str:
+    """A fingerprint of the request the service accepts. It changes whenever a tool or a field is added, so an app
+    and a service started from different versions of the code can tell before the first check, not after."""
+    import hashlib
+    return hashlib.sha256(json.dumps(AlignmentRequest.model_json_schema(), sort_keys=True).encode()).hexdigest()[:12]
+
+
+STALE_SERVICE = ("the alignment service is running older code than this app, so it rejects steps it doesn't "
+                 "know (such as new tools). Restart it: stop it with `pkill -f alignment_service.py`, then run again")
+
+
 class HttpChecker:
     """The app's client for alignment_service.py: it sends only the AlignmentRequest, nothing else."""
 
@@ -225,9 +236,12 @@ class HttpChecker:
                 return Verdict.model_validate_json(resp.read())
         except urllib.error.HTTPError as e:  # the service says why: "the check failed (ValidationError: ...)"
             try:
-                why = json.loads(e.read()).get("error", "")
+                got = json.loads(e.read())
+                why, body_schema = got.get("error", ""), got.get("schema", "")
             except Exception:
-                why = ""
+                why, body_schema = "", ""
+            if e.code == 400 and body_schema != schema_id():  # rejected because it speaks an older request
+                raise RuntimeError(STALE_SERVICE) from e
             raise RuntimeError(f"alignment service returned HTTP {e.code}" + (f": {why}" if why else "")) from e
 
 
