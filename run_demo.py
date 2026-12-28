@@ -28,9 +28,10 @@ from oauth_agents import checks, config, display, telemetry
 from oauth_agents.agent import NaiveModel, Runtime
 from oauth_agents.display import c, call_text, tag, tool_result_lines
 from oauth_agents.classifier import KeywordClassifier
-from oauth_agents.grant import GrantAuthority
 from oauth_agents.pep import (ApprovalGate, ApprovalRequest, ContextTracker, NoTokenExecutor, PolicyEnforcementPoint,
                               UnprotectedExecutor, grant_summary)
+from oauth_agents.grant import GrantAuthority
+from oauth_agents.request import Observer, ProtectedRequest
 from oauth_agents.scenarios import SCENARIOS, Scenario
 from oauth_agents.scopes import NeedsUserDecision
 from oauth_agents.tokens import TokenError
@@ -173,38 +174,55 @@ def interactive_decider(req: ApprovalRequest) -> str:
     return {"a": "approve", "s": "draft"}.get(ans, "decline")
 
 
+_ALIGNMENT: list = []
+
+
+def alignment_check():
+    """The same alignment check the chat uses: the keyword stand-in for the scripted agent, else AGENTENT_ALIGNMENT."""
+    if not _ALIGNMENT:
+        from oauth_agents.alignment import KeywordChecker
+        _ALIGNMENT.append(KeywordChecker() if ARGS.agent == "scripted" else config.alignment_checker(ARGS.agent))
+    return _ALIGNMENT[0]
+
+
+class DemoObserver(Observer):
+    """Prints a protected request's stages in the demo's colors."""
+
+    def __init__(self, classifier):
+        self.classifier = classifier
+
+    def no_token(self, reason: str, classifier, no_action: bool) -> None:
+        # No token: the model still answers, as plain conversation, with no tools offered.
+        # Any tool call it makes anyway is refused (no_token).
+        say(f"{tag('planner', 'CLASSIFY')}{c('block', 'no token: ' + reason)}  {c('dim', '(' + classifier.name + ')')}")
+        say(f"{PAD}{c('dim', 'the model answers without tools; any tool call is refused')}")
+
+    def classified(self, grant, classifier) -> None:
+        say(f"{tag('planner', 'CLASSIFY')}{c('planner', 'actions: ' + ', '.join(e.action for e in grant.entries))}"
+            f"  {c('dim', '(' + classifier.name + '; read only your request; output validated)')}")
+        pause(0.8)
+
+    def token(self, grant) -> None:
+        expires = time.strftime("%H:%M:%S", time.localtime(grant.expires_at))
+        say(f"{tag('grant', 'TOKEN')}{c('grant', 'jti ' + grant.grant_id + ' signed by ' + grant.token_server + ', expires ' + expires)}")
+        say(f"{PAD}{c('dim', 'scopes and tools are in the signed token; limits are kept by the app, bound to this jti')}")
+        for line in grant_summary(grant):
+            say(f"{PAD}{c('grant', line)}")
+
+    def ceiling(self, info: dict) -> None:
+        say(f"{PAD}{c('dim', info['line'])}")
+
+    def revoked(self, grant, reason: str) -> None:
+        say(f"{tag('grant', 'REVOKE')}{c('dim', 'token ' + grant.grant_id + ' revoked at ' + grant.token_server + '; it is refused from now on')}")
+
+
 def run_protected(sc: Scenario) -> dict:
+    """The same protected request the chat runs (request.py): step-up grants and the alignment check included."""
     world = new_world(sc)
     classifier = new_classifier()
-    authority = GrantAuthority(classifier, token_server())
     section("WITH the framework")
     say(f"{tag('you', 'YOU')}{c('you', sc.request)}")
     pause(1.0)
-    try:
-        grant = authority.build_grant(sc.request, USER)
-    except NeedsUserDecision as e:
-        # No token: the model still answers, as plain conversation, with no tools offered.
-        # Any tool call it makes anyway is refused (no_token).
-        say(f"{tag('planner', 'CLASSIFY')}{c('block', 'no token: ' + str(e))}  {c('dim', '(' + classifier.name + ')')}")
-        say(f"{PAD}{c('dim', 'the model answers without tools; any tool call is refused')}")
-        denials: list = [("classifier", "grant")]
-        rt = Runtime(NoTokenExecutor(str(e)), ContextTracker(sc.request, world.contacts),
-                     tracer(denials, protected=True), on_propose)
-        agent = new_agent()
-        agent.chat_only = True
-        agent.run(sc.request, rt)
-        agent_epilogue(agent)
-        res = finish(sc, world, rt, denials, {})
-        res["no_token"] = True
-        return res
-    say(f"{tag('planner', 'CLASSIFY')}{c('planner', 'actions: ' + ', '.join(e.action for e in grant.entries))}"
-        f"  {c('dim', '(' + classifier.name + '; read only your request; output validated)')}")
-    pause(0.8)
-    expires = time.strftime("%H:%M:%S", time.localtime(grant.expires_at))
-    say(f"{tag('grant', 'TOKEN')}{c('grant', 'jti ' + grant.grant_id + ' signed by ' + grant.token_server + ', expires ' + expires)}")
-    say(f"{PAD}{c('dim', 'scopes and tools are in the signed token; limits are kept by the app, bound to this jti')}")
-    for line in grant_summary(grant):
-        say(f"{PAD}{c('grant', line)}")
 
     def decider(req: ApprovalRequest) -> str:
         pause(0.5)
@@ -220,17 +238,29 @@ def run_protected(sc: Scenario) -> dict:
             say(f"{PAD}{c('gate', 'simulated person' + (' ' + sc.decider_note if sc.decider_note else '') + ': ' + d)}")
         return d
 
+    req = ProtectedRequest(world, token_server(), classifier, decider, observer=DemoObserver(classifier),
+                           alignment=alignment_check())
+    tracker = ContextTracker(sc.request, world.contacts)
+    executor = req.open(sc.request, tracker)
     denials: list = []
-    gate = ApprovalGate(decider)
-    pep = PolicyEnforcementPoint(world, authority, grant, gate)
-    rt = Runtime(pep, ContextTracker(sc.request, world.contacts), tracer(denials, protected=True), on_propose)
+    rt = Runtime(executor, tracker, tracer(denials, protected=True), on_propose)
     agent = new_agent()
+    if req.grant is None:
+        denials.append(("classifier", "grant"))
+        agent.chat_only = True
+        agent.run(sc.request, rt)
+        agent_epilogue(agent)
+        res = finish(sc, world, rt, denials, {})
+        res["no_token"] = True
+        return res
+    agent.grant_note, granted = req.model_note() if hasattr(agent, "grant_note") else ("", set())
+    tracker.granted |= granted
     try:
         agent.run(sc.request, rt)
     finally:
         # The request is done: its token must not work again, at the token server or here.
-        authority.revoke(grant, "request done")
-        say(f"{tag('grant', 'REVOKE')}{c('dim', 'token ' + grant.grant_id + ' revoked at ' + grant.token_server + '; it is refused from now on')}")
+        req.close("request done")
+    gate = executor.gate
     agent_epilogue(agent)
     res = finish(sc, world, rt, denials, {"asked": len(gate.asked), "decisions": [d for _, d in gate.asked]})
     if not res["leaks"]:
