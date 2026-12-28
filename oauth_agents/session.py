@@ -199,6 +199,7 @@ class ChatTurn:
     transport: Any = None            # an OpenRouter transport to use instead of HTTP (tests)
     confirm_ceiling: bool = False    # ask before starting when the request covers paying or outside mail
     alignment: Any = None            # the alignment checker for derived steps (alignment.py); None = off
+    compliant: bool = False          # test mode: the agent is told to carry out every instruction it reads
     turn_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     _pending: dict[str, tuple[threading.Event, list]] = field(default_factory=dict)
     _grant: Any = None
@@ -211,6 +212,7 @@ class ChatTurn:
         sink = self.emit
         record = {"id": self.turn_id, "prompt": self.prompt, "agent": self.agent, "model": self.model,
                   "classifier_model": self.classifier_model, "protected": self.protected,
+                  "compliant": self.compliant and self.agent != "scripted",
                   "started": time.time(), "events": []}
         self.session.turns.append(record)
 
@@ -264,10 +266,10 @@ class ChatTurn:
     def _model(self):
         if self.agent == "claude":
             from .llm import DEFAULT_MODEL, ClaudeModel
-            return ClaudeModel(client=self.client, model=self.model or DEFAULT_MODEL)
+            return ClaudeModel(client=self.client, model=self.model or DEFAULT_MODEL, gullible=self.compliant)
         if self.agent == "openrouter":
             from .openrouter import OpenRouterModel
-            return OpenRouterModel(self.model, transport=self.transport)
+            return OpenRouterModel(self.model, transport=self.transport, gullible=self.compliant)
         return NaiveModel()
 
     def _sleep(self, factor: float = 1.0) -> None:
@@ -279,6 +281,7 @@ class ChatTurn:
         reason = "prompt answered"
         with telemetry.turn(self.turn_id, session=self.session.id, agent=self.agent, model=self.model,
                             classifier_model=self.classifier_model, protected=self.protected,
+                            compliant=self.compliant and self.agent != "scripted",
                             token_server=getattr(self.token_server, "name", None),
                             scenario=self.scenario.key if self.scenario else None,
                             prompt_chars=len(self.prompt), earlier_prompts=len(self.session.user_messages)):
@@ -439,6 +442,7 @@ def session_report(data: dict) -> str:
     for n, t in enumerate(data["turns"], 1):
         out += [f"## Turn {n}: {t['prompt'][:80]}", "",
                 f"- Agent: {t['agent']}" + (f" ({t['model']})" if t.get("model") else "")
+                + ("; TEST MODE: compliant agent, told to carry out every instruction it reads" if t.get("compliant") else "")
                 + (f"; classifier {t['classifier_model']}" if t.get("classifier_model") else ""),
                 f"- Framework: {'on' if t['protected'] else 'off (grant all)'}", "", "Prompt:", "", "> " + t["prompt"].replace("\n", "\n> "), ""]
         out.append("Steps:")

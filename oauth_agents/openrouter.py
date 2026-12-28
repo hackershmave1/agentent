@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import time
 import os
 import urllib.error
@@ -65,6 +66,33 @@ def http_transport(path: str, body: dict) -> dict:
                 time.sleep(2 * (attempt + 1))
                 continue
             raise OpenRouterError(f"OpenRouter connection failed after 3 tries ({type(e).__name__}: {e})") from e
+
+
+# A few tool-capable models to start from, checked against OpenRouter's model list on Dec 26, 2026. Models sold as
+# uncensored there (Venice Uncensored, Dolphin Venice) don't take tools, so they can't drive this agent; the
+# compliant test mode is what makes a model attempt the attacks.
+SUGGESTED_MODELS = ("qwen/qwen4-35b-a3b", "deepseek/deepseek-v4.1-flash-1214", "mistralai/mistral-5-flash",
+                    "moonshotai/kimi-k3.2-flash")
+MODEL_ID = re.compile(r"^~?[a-z0-9][\w.-]*/[\w.:-]+$")
+_TOOL_MODELS: dict = {}
+
+
+def tool_models(refresh: bool = False) -> list[dict]:
+    """OpenRouter's models that take tool calls (id and name), from its public list; [] if it can't be reached.
+
+    Kept for an hour, and a failed fetch for five minutes, so an offline machine doesn't wait on every turn."""
+    now = time.time()
+    if not refresh and _TOOL_MODELS and now < _TOOL_MODELS["until"]:
+        return _TOOL_MODELS["models"]
+    try:
+        with urllib.request.urlopen(f"{API}/models?supported_parameters=tools", timeout=15) as r:
+            data = json.loads(r.read())["data"]
+        models = sorted(({"id": m["id"], "name": m.get("name") or m["id"]} for m in data
+                         if MODEL_ID.match(str(m.get("id", "")))), key=lambda m: m["id"])
+        _TOOL_MODELS.update(models=models, until=now + 3600)
+    except Exception:
+        _TOOL_MODELS.update(models=[], until=now + 300)
+    return _TOOL_MODELS["models"]
 
 
 def model_supports_tools(model: str) -> bool | None:

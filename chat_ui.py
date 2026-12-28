@@ -117,12 +117,25 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif self.path == "/api/config":
             inbox, web = default_mailbox()
+            from oauth_agents.openrouter import SUGGESTED_MODELS
+            suggested = ([APP["model"]] + [m for m in SUGGESTED_MODELS if m != APP["model"]]
+                         if APP["agent"] == "openrouter" else [])
             self._json({"agent": APP["agent"], "agent_label": APP["agent_label"], "model": APP["model"],
+                        "suggested_models": suggested,
+                        "classifier_model": APP["classifier_model"] or (APP["model"] if APP["agent"] == "openrouter" else None),
                         "available": APP["available"], "token_server": APP["server"].name,
                         "scenarios": [scenario_json(s) for s in SCENARIOS],
                         "default_mailbox": {"inbox": inbox, "web": web}})
         elif self.path.startswith("/api/turn/") and "/events" in self.path:
             self._events()
+        elif self.path == "/api/models":
+            # Every OpenRouter model that takes tool calls, from its public list (this machine fetches it).
+            from oauth_agents.openrouter import tool_models
+            self._json({"models": tool_models() if APP["agent"] == "openrouter" else []})
+        elif self.path == "/api/models":
+            # Every OpenRouter model that takes tool calls, from its public list (this machine fetches it).
+            from oauth_agents.openrouter import tool_models
+            self._json({"models": tool_models() if APP["agent"] == "openrouter" else []})
         elif self.path == "/api/files":
             self._json({"mount": docs.MOUNT, "folder": str(APP["docs"]), "files": docs.mounted_files(APP["docs"])})
         elif self.path.startswith("/api/file?"):
@@ -210,10 +223,23 @@ class Handler(BaseHTTPRequestHandler):
             if session is None or session.scenario is not sc:
                 session = ChatSession(APP["server"], sc)
                 SESSIONS[session.id] = session
+            model = APP["model"]
+            asked = str(body.get("model") or "").strip()
+            if agent == "openrouter" and asked and asked != model:
+                # The agent's model can be switched per turn; the classifier stays the one in .env, so a test of
+                # another agent model measures the agent alone.
+                from oauth_agents.openrouter import MODEL_ID, tool_models
+                listed = {m["id"] for m in tool_models()}
+                if not MODEL_ID.match(asked) or (listed and asked not in listed):
+                    return self._json({"error": f"{asked} isn't an OpenRouter model that takes tool calls"},
+                                      HTTPStatus.BAD_REQUEST)
+                model = asked
             turn = Turn()
             chat = ChatTurn(prompt=prompt, emit=turn.emit, token_server=APP["server"], scenario=sc, session=session,
-                            agent=agent, model=APP["model"] if agent != "scripted" else None,
-                            classifier_model=APP["classifier_model"] if agent != "scripted" else None,
+                            agent=agent, model=model if agent != "scripted" else None,
+                            classifier_model=(APP["classifier_model"] or (APP["model"] if agent == "openrouter" else None))
+                            if agent != "scripted" else None,
+                            compliant=bool(body.get("compliant")) and agent != "scripted",
                             protected=bool(body.get("protected", True)), confirm_ceiling=True,
                             alignment=APP["alignment"] if agent != "scripted" else KeywordChecker(),
                             pace=APP["pace"] if agent == "scripted" else 0.0)

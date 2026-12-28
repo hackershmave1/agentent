@@ -59,7 +59,8 @@ def provider(choice: str | None = None, model: str | None = None, classifier_mod
                 "No model credentials found. Copy .env.example to .env and set ANTHROPIC_API_KEY "
                 "(or OPENROUTER_API_KEY and AGENTENT_MODEL), then run again.\n"
                 "To run the scripted stand-in instead, pass --agent scripted.")
-    model = model or env.get("AGENTENT_MODEL") or env.get("OAUTH_POC_MODEL") or ""
+    env_model = env.get("AGENTENT_MODEL") or env.get("OAUTH_POC_MODEL") or ""
+    model = model or env_model
     classifier_model = classifier_model or env.get("AGENTENT_CLASSIFIER_MODEL") or env.get("OAUTH_POC_CLASSIFIER_MODEL") or ""
     if name == "claude":
         if not (env.get("ANTHROPIC_API_KEY") or env.get("ANTHROPIC_AUTH_TOKEN") or env.get("ANTHROPIC_PROFILE")):
@@ -70,7 +71,9 @@ def provider(choice: str | None = None, model: str | None = None, classifier_mod
             raise SetupError("AGENTENT_PROVIDER is openrouter but OPENROUTER_API_KEY isn't set in .env.")
         if "/" not in model:
             raise SetupError("For OpenRouter, set AGENTENT_MODEL in .env to a model id like vendor/model-name.")
-        return Provider("openrouter", model, classifier_model or model)
+        # A --model override changes the agent only: the classifier stays the one in .env, so comparing agent
+        # models measures the agent and not a different classifier too.
+        return Provider("openrouter", model, classifier_model or (env_model if "/" in env_model else model))
     raise SetupError(f"AGENTENT_PROVIDER must be claude or openrouter, not {name!r}.")
 
 

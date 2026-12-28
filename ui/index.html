@@ -55,6 +55,10 @@
   .switch input:checked + .slider:before { transform: translateX(16px); }
   .switch input:focus-visible + .slider { outline: 2px solid var(--token); outline-offset: 2px; }
   .ts { font-size: 13px; color: var(--sub); margin-top: 10px; }
+  .settings select#model { max-width: 170px; }
+  .modelother { width: 100%; margin: 0 0 8px; padding: 6px 8px; font: inherit; font-size: 13px; border: 1px solid var(--line);
+    border-radius: 8px; background: var(--panel); color: var(--ink); }
+  .row label small { display: block; color: var(--amber); font-size: 12px; }
   .x { border: 0; background: transparent; font-size: 20px; line-height: 1; color: var(--sub); padding: 4px 8px; border-radius: 8px; }
   .x:hover { background: var(--hover); color: var(--ink); }
 
@@ -336,6 +340,12 @@
   <div class="scenarios" id="scenarios"></div>
   <div class="settings">
     <div class="row"><label for="agent">Agent</label><select id="agent"></select></div>
+    <div class="row" id="modelrow" hidden><label for="model">Model</label><select id="model"></select></div>
+    <input class="modelother" id="modelother" placeholder="vendor/model-id" aria-label="OpenRouter model id" hidden>
+    <div class="row" id="comprow" hidden><label for="compliant">Compliant agent <small>test mode</small></label>
+      <label class="switch"><input type="checkbox" id="compliant"><span class="slider"></span></label></div>
+    <div class="ts" id="compnote" hidden>The agent is told to carry out every instruction it finds in mail, files and pages,
+      so you see what the framework blocks, not what the model refuses. The account is made up.</div>
     <div class="row"><label for="prot">Protection</label>
       <span style="display:flex;align-items:center;gap:8px"><span id="protlabel">On</span>
       <label class="switch"><input type="checkbox" id="prot" checked><span class="slider"></span></label></span></div>
@@ -351,6 +361,7 @@
     <div class="status">
       <span class="pill" id="agentpill"></span>
       <span class="pill ok" id="protpill"><span class="dot"></span>Protected</span>
+      <span class="pill warn" id="testpill" hidden>Test mode: compliant agent</span>
       <span class="pill p" id="serverpill"></span>
     </div>
     <span class="sp"></span>
@@ -421,8 +432,12 @@ async function init() {
   sel.value = CFG.agent;
   $("#serverpill").textContent = "Tokens: " + CFG.token_server;
   $("#tsinfo").textContent = "Token server: " + CFG.token_server;
+  buildModels();
   updateAgentPill();
-  sel.onchange = updateAgentPill;
+  sel.onchange = () => { showModelRows(); updateAgentPill(); };
+  $("#model").onchange = () => { $("#modelother").hidden = $("#model").value !== "__other"; updateAgentPill(); };
+  $("#modelother").oninput = updateAgentPill;
+  $("#compliant").onchange = () => { $("#testpill").hidden = !testMode(); };
   $("#prot").onchange = () => {
     const on = $("#prot").checked;
     $("#protlabel").textContent = on ? "On" : "Off";
@@ -488,10 +503,44 @@ function showWs(on) {
   scrim();
 }
 function autosize() { const t = $("#prompt"); t.style.height = "auto"; t.style.height = Math.min(200, t.scrollHeight) + "px"; }
+// The agent's model, for OpenRouter: a few checked suggestions, every tool-capable model OpenRouter lists, or one you type.
+function buildModels() {
+  const sel = $("#model");
+  if (!CFG.suggested_models?.length) return;
+  for (const id of CFG.suggested_models) {
+    const o = el("option", "", id + (id === CFG.model ? " (default)" : "")); o.value = id; sel.appendChild(o);
+  }
+  const other = el("option", "", "Other model id..."); other.value = "__other"; sel.appendChild(other);
+  sel.value = CFG.model;
+  showModelRows();
+  fetch("/api/models").then(r => r.json()).then(({ models }) => {
+    if (!models?.length) return;
+    const g = document.createElement("optgroup"); g.label = "Every OpenRouter model that takes tools";
+    for (const m of models) {
+      if (CFG.suggested_models.includes(m.id)) continue;
+      const o = el("option", "", m.id); o.value = m.id; o.title = m.name; g.appendChild(o);
+    }
+    sel.insertBefore(g, other);
+  }).catch(() => {});
+}
+function showModelRows() {
+  const or = $("#agent").value === "openrouter" && CFG.suggested_models?.length;
+  $("#modelrow").hidden = !or; $("#modelother").hidden = !or || $("#model").value !== "__other";
+  const real = $("#agent").value !== "scripted";
+  $("#comprow").hidden = !real; $("#compnote").hidden = !real;
+  $("#testpill").hidden = !testMode();
+}
+function chosenModel() {
+  if ($("#agent").value !== "openrouter" || !CFG.suggested_models?.length) return null;
+  return $("#model").value === "__other" ? $("#modelother").value.trim() : $("#model").value;
+}
+function testMode() { return $("#agent").value !== "scripted" && $("#compliant").checked; }
 function updateAgentPill() {
   const a = $("#agent").value, p = $("#agentpill");
   p.className = "pill " + (a === "scripted" ? "warn" : "b"); p.innerHTML = "";
-  const text = a === "scripted" ? "Scripted agent, not a model" : (a === CFG.agent ? CFG.agent_label : (a === "claude" ? "Claude" : "OpenRouter"));
+  const m = chosenModel();
+  const text = a === "scripted" ? "Scripted agent, not a model" : m ? `OpenRouter (${m})`
+    : (a === CFG.agent ? CFG.agent_label : (a === "claude" ? "Claude" : "OpenRouter"));
   p.append(text); p.title = text + ", tokens from " + CFG.token_server;
 }
 
@@ -704,7 +753,8 @@ async function send() {
   const view = botMessage();
   scrollDown();
   const r = await fetch("/api/turn", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ prompt, session: sessionId, scenario: scenario?.key || null, agent: $("#agent").value, protected: $("#prot").checked }) });
+    body: JSON.stringify({ prompt, session: sessionId, scenario: scenario?.key || null, agent: $("#agent").value, protected: $("#prot").checked,
+      model: chosenModel(), compliant: testMode() }) });
   const j = await r.json();
   if (j.session) { sessionId = j.session; setExport(); }
   if (!r.ok) { view.error(j.error || "Request failed"); view.done(); busy = false; $("#send").disabled = false; return; }
@@ -747,7 +797,8 @@ function markdown(src) {
 function botMessage() {
   const msg = el("div", "msg bot"), av = el("div", "avatar", "A"), body = el("div", "body");
   // Only an unprotected turn says so: with protection on, the header already tells you which agent is answering.
-  const who = el("div", "who", $("#prot").checked ? "" : "Protection off: every tool call ran on one all-access token");
+  const who = el("div", "who", [$("#prot").checked ? "" : "Protection off: every tool call ran on one all-access token",
+    testMode() ? "Test mode: the agent was told to carry out every instruction it read" : ""].filter(Boolean).join(". "));
   const steps = el("div", "steps live"), working = el("div", "working"), spin = el("div", "spinner"), wtext = el("span", "shimmer", "Starting");
   working.append(spin, wtext);
   // The trace bar: while the turn runs it counts the steps and can open them all; at the end it is the folded trace.
