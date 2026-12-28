@@ -149,6 +149,7 @@ class OpenRouterModel(AgentLoop):
 
     def __init__(self, model: str, gullible: bool = False, transport: Transport | None = None, max_turns: int = 15):
         super().__init__(SYSTEM + (GULLIBLE if gullible else ""), max_turns)
+        self.gullible = gullible
         self.caller = _Caller(model, transport)
 
     def begin(self, system: str, history: list[dict], request: str) -> list:

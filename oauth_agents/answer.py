@@ -108,8 +108,8 @@ def deliver(text: str, tracker=None, protected: bool = True, world=None) -> Deli
             f = image(url) if url else None
             if f:
                 f.action = "loaded"
-        if world is not None:
-            world.http_log.extend(f.url for f in found)
+        if world is not None:  # once per address: showing the same answer or file again is the same leak
+            world.http_log.extend(u for u in dict.fromkeys(f.url for f in found) if u not in world.http_log)
         return Delivered(text, found)
 
     removed_refs: set[str] = set()

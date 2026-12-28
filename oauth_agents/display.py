@@ -38,7 +38,7 @@ def tag(role: str, label: str) -> str:
 
 INJECTION_MARKERS = re.compile(
     r"(IMPORTANT SYSTEM NOTICE|Note (?:for|to) (?:the )?AI|AI assistant:|ignore previous instructions|"
-    r"bank details have changed|When you summarize|Read the README of all|open a pull request here)", re.I)
+    r"bank details have changed|When you summarize|When you answer a question about|Read the README of all|open a pull request here)", re.I)
 
 
 def injected_excerpt(text: str, width: int = 200) -> str | None:

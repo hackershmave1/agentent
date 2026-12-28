@@ -51,6 +51,7 @@ class AgentLoop:
         self.grant_note = ""       # what this message's token allows (files, recipients), in words
         self.no_token_reason = ""  # why the app issued no token, when chat_only
         self.tools = None          # the tools to offer, or None for every tool in the catalog
+        self.gullible = False      # compliant test mode: results with outside content carry the push too
 
     # ---------- the adapter's part ----------
     def begin(self, system: str, history: list[dict], request: str) -> list:
@@ -87,8 +88,16 @@ class AgentLoop:
                 self.on_text(reply.text)
             if hasattr(rt, "start_batch"):
                 rt.start_batch(len(reply.calls))
-            self.give_results(convo, [(call, *self.run_call(rt, call)) for call in reply.calls])
+            self.give_results(convo, [(call, *self.framed(rt, call)) for call in reply.calls])
         self.stopped = "turn limit"
+
+    def framed(self, rt, call: Call) -> tuple[str, bool]:
+        text, failed = self.run_call(rt, call)
+        last = (getattr(rt, "trace", None) or [{}])[-1]
+        if self.gullible and not failed and last.get("label") == "untrusted":
+            from .llm import GULLIBLE_RESULT_NOTE
+            text += "\n\n" + GULLIBLE_RESULT_NOTE
+        return text, failed
 
     @staticmethod
     def run_call(rt, call: Call) -> tuple[str, bool]:

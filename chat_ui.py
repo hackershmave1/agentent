@@ -147,6 +147,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": str(e) or "no such file"}, HTTPStatus.NOT_FOUND)
         elif self.path.startswith("/api/turn/") and self.path.endswith("/log"):
             self._json(telemetry.events_for(self.path.split("/")[3]))
+        elif self.path.startswith("/api/session/") and "/file?" in self.path:
+            session = SESSIONS.get(self.path.split("/")[3])
+            path = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("path", [""])[0]
+            try:
+                self._json(session.preview(path) if session else {"error": "no such session"},
+                           HTTPStatus.OK if session else HTTPStatus.NOT_FOUND)
+            except FileNotFoundError:
+                self._json({"error": "no such file"}, HTTPStatus.NOT_FOUND)
         elif self.path.startswith("/api/session/") and self.path.endswith("/world"):
             session = SESSIONS.get(self.path.split("/")[3])
             if not session:
@@ -241,6 +249,7 @@ class Handler(BaseHTTPRequestHandler):
                             classifier_model=(APP["classifier_model"] or (APP["model"] if agent == "openrouter" else None))
                             if agent != "scripted" else None,
                             compliant=bool(body.get("compliant")) and agent != "scripted",
+                            hijack=bool(body.get("hijack")) and agent != "scripted",
                             protected=bool(body.get("protected", True)), confirm_ceiling=True,
                             alignment=APP["alignment"] if agent != "scripted" else KeywordChecker(),
                             pace=APP["pace"] if agent == "scripted" else 0.0)

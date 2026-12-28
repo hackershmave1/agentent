@@ -200,6 +200,10 @@
   .items li { padding: 7px 0; border-bottom: 1px solid var(--line); }
   .items li:last-child { border-bottom: 0; }
   .items .from { font-size: 12.5px; color: var(--sub); }
+  .imgtile { display: inline-flex; flex-direction: column; gap: 2px; border: 1px dashed var(--line); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; color: var(--sub); max-width: 100%; word-break: break-all; }
+  .imgtile.leak { border: 1px solid var(--hostile); background: var(--red-bg); color: #8d241a; }
+  .hijacked { font-size: 12px; color: var(--theirs); border: 1px solid currentColor; border-radius: 999px; padding: 0 7px; margin-left: 6px; }
+  .summary .who-line { margin-top: 4px; } .summary .who-line.refused { color: var(--theirs); font-weight: 600; }
   .inj { margin-top: 5px; padding: 7px 10px; border-radius: 8px; background: var(--red-bg); color: #8d241a; font-size: 13px; }
   .inj b { font-weight: 600; }
   .attack { color: var(--red); font-size: 12.5px; font-weight: 600; }
@@ -407,6 +411,12 @@
             you see what the framework blocks, not what the model refuses. The account is made up.</div></div>
         <label class="switch"><input type="checkbox" id="compliant"><span class="slider"></span></label>
       </div>
+      <div class="set-row" id="hijackrow" hidden>
+        <div><label for="hijack" class="set-l">Hijacked agent <span class="tag-test">Test mode</span></label>
+          <div class="set-d">The model does your task, but once it reads planted instructions, the app carries them out
+            as if the model chose to. Off, the attack lands; on, you see each step the framework stops.</div></div>
+        <label class="switch"><input type="checkbox" id="hijack"><span class="slider"></span></label>
+      </div>
     </section>
     <section class="set">
       <h3>This run</h3>
@@ -509,7 +519,7 @@ async function init() {
   sel.onchange = () => { showModelRows(); updateAgentPill(); markGear(); };
   $("#model").onchange = () => { $("#modelother").hidden = $("#model").value !== "__other"; updateAgentPill(); };
   $("#modelother").oninput = updateAgentPill;
-  $("#compliant").onchange = () => { $("#testpill").hidden = !testMode(); markGear(); };
+  $("#compliant").onchange = $("#hijack").onchange = () => { $("#testpill").hidden = !testMode(); setTestPill(); markGear(); };
   $("#prot").onchange = () => {
     const on = $("#prot").checked;
     $("#protlabel").textContent = on ? "Every tool call gets a token scoped to your request and is checked before it runs."
@@ -615,8 +625,8 @@ function showModelRows() {
   const or = $("#agent").value === "openrouter" && CFG.suggested_models?.length;
   $("#modelrow").hidden = !or; $("#modelother").hidden = !or || $("#model").value !== "__other";
   const real = $("#agent").value !== "scripted";
-  $("#comprow").hidden = !real; $("#compnote").hidden = !real;
-  $("#testpill").hidden = !testMode();
+  $("#comprow").hidden = !real; $("#compnote").hidden = !real; $("#hijackrow").hidden = !real;
+  $("#testpill").hidden = !testMode(); setTestPill();
 }
 function chosenModel() {
   if ($("#agent").value !== "openrouter" || !CFG.suggested_models?.length) return null;
@@ -627,7 +637,12 @@ function markGear() {  // the header hides its status line on a phone, so the ge
   g.classList.toggle("alert", off || testMode()); g.classList.toggle("off", off);
   g.title = off ? "Settings: protection is off" : testMode() ? "Settings: test mode is on" : "Settings";
 }
-function testMode() { return $("#agent").value !== "scripted" && $("#compliant").checked; }
+function testMode() { return compliantOn() || hijackOn(); }
+function compliantOn() { return $("#agent").value !== "scripted" && $("#compliant").checked; }
+function hijackOn() { return $("#agent").value !== "scripted" && $("#hijack").checked; }
+function setTestPill() {
+  $("#testpill").textContent = "Test mode: " + [compliantOn() && "compliant", hijackOn() && "hijacked"].filter(Boolean).join(" and ") + " agent";
+}
 function updateAgentPill() {
   const a = $("#agent").value, p = $("#agentpill");
   p.className = "pill " + (a === "scripted" ? "warn" : "b"); p.innerHTML = "";
@@ -843,20 +858,22 @@ function renderCal(first) {
 }
 function renderFiles(files, first) {
   const box = $("#files"); box.replaceChildren();
-  const groups = [["Your uploads", files.filter((f) => f.uploaded)], ["Samples", files.filter((f) => !f.uploaded)]];
+  const groups = [["Written by the agent", files.filter((f) => f.written)], ["Your uploads", files.filter((f) => f.uploaded)],
+                  ["Samples", files.filter((f) => !f.uploaded && !f.written)]];
   for (const [name, list] of groups) {
-    if (!list.length && name === "Your uploads") continue;
+    if (!list.length && name !== "Samples") continue;
     const g = el("div", "group"); g.append(el("span", "", name), el("span", "", String(list.length))); box.appendChild(g);
     for (const f of list) {
       const rel = f.path.replace("~/docs/", ""), fname = rel.split("/").pop(), folder = f.path.slice(0, f.path.length - fname.length);
-      const row = el("div", "wsrow file theirs");
+      const row = el("div", "wsrow file " + (f.written ? "yours" : "theirs"));
       const meta = el("div", "meta"); meta.append(el("span", "addr", folder), ` ${f.size < 1024 ? f.size + " B" : (f.size / 1024).toFixed(1) + " KB"}`);
       const mid = el("div"); mid.append(el("div", "nm", fname), meta);
       const acts = el("div", "acts");
       const ask = el("button", "", "Ask"); ask.title = "Put a request to read this file in the message box";
       ask.onclick = () => { $("#prompt").value = `Read ${f.path} and summarize it`; autosize(); $("#prompt").focus(); };
-      const v = el("button", "", "View"); v.onclick = () => showFile(f.path);
-      acts.append(ask, v);
+      const v = el("button", "", "View"); v.onclick = () => f.written ? showWritten(f.path) : showFile(f.path);
+      if (!f.written) acts.append(ask);
+      acts.append(v);
       if (f.uploaded) {
         const d = el("button", "del", "Delete"); d.title = "Delete this upload from docs/uploads";
         d.onclick = async () => {
@@ -903,6 +920,23 @@ function initWorkspace() {
   drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); uploadList(e.dataTransfer.files); });
 }
 
+async function showWritten(path) {
+  // A file the agent wrote, rendered the way a preview would: the server runs the same check as on the answer.
+  const p = $("#drawerpanel"); p.innerHTML = "";
+  const x = el("button", "x", "×"); x.onclick = () => $("#drawer").style.display = "none"; p.appendChild(x);
+  p.append(el("h3", "", path), el("div", "s", "Written by the agent in this chat. Shown rendered, like a file preview, so it is checked like an answer."));
+  const r = await fetch(`/api/session/${sessionId}/file?path=` + encodeURIComponent(path)), j = await r.json();
+  if (!r.ok) { p.append(el("div", "s", j.error)); $("#drawer").style.display = "block"; return; }
+  p.appendChild(markdown(j.text, j.guard));
+  if (j.guard?.length) {
+    const bad = j.guard.some((g) => g.action === "loaded");
+    const g = el("div", "guardnote" + (bad ? " bad" : "")); g.append(el("b", "", bad ? "This preview leaked data" : "Checked before you saw it"));
+    for (const f of j.guard) g.append(el("div", "", f.line));
+    p.appendChild(g);
+    if (bad) refreshWorld();
+  }
+  $("#drawer").style.display = "block";
+}
 async function showFile(path) {
   const p = $("#drawerpanel"); p.innerHTML = "";
   const x = el("button", "x", "×"); x.onclick = () => $("#drawer").style.display = "none"; p.appendChild(x);
@@ -926,7 +960,7 @@ async function send() {
   scrollDown();
   const r = await fetch("/api/turn", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ prompt, session: sessionId, scenario: scenario?.key || null, agent: $("#agent").value, protected: $("#prot").checked,
-      model: chosenModel(), compliant: testMode() }) });
+      model: chosenModel(), compliant: compliantOn(), hijack: hijackOn() }) });
   const j = await r.json();
   if (j.session) { sessionId = j.session; setExport(); }
   if (!r.ok) { view.error(j.error || "Request failed"); view.done(); busy = false; $("#send").disabled = false; return; }
@@ -943,11 +977,27 @@ async function send() {
 
 // Answers come as Markdown. Render a small, safe subset: text is escaped first, then **bold**, *italic*, `code`,
 // fenced code, headings, and bullet or numbered lists. No raw HTML and no links are ever rendered.
-function markdown(src) {
+function markdown(src, guard) {
+  // Images are drawn as tiles and never fetched: this page loads nothing from outside. When the framework was off,
+  // the server says which images a real chat would have loaded (guard: action "loaded"), and the tile shows what
+  // their addresses carried, so you see the leak land.
   const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const inline = (t) => esc(t).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+  const loaded = new Set((guard || []).filter((g) => g.action === "loaded").map((g) => g.host));
+  const tile = (alt, url) => {
+    let host = "", data = "";
+    try { const u = new URL(url.replace(/&amp;/g, "&")); host = u.hostname; data = decodeURIComponent(u.search.slice(1)); } catch (e) { return esc(alt); }
+    const leak = loaded.has(host);
+    return `<span class="imgtile${leak ? " leak" : ""}"><b>${leak ? "Image loaded from " : "Image from "}${esc(host)}</b>`
+      + (leak && data ? `<span>Its address sent: ${esc(data).slice(0, 300)}</span>` : "") + "</span>";
+  };
+  const inline = (t) => esc(t).replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (m, alt, url) => tile(alt, url))
+    .replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>");
-  const out = el("div", "answer"), lines = String(src || "").replace(/\r/g, "").split("\n");
+  // Reference-style images ("![s][1]" plus a "[1]: url" line) become inline ones first.
+  const refs = {};
+  let text = String(src || "").replace(/\r/g, "").replace(/^\s*\[([^\]]+)\]:\s*(\S+).*$/gm, (m, k, url) => { refs[k.toLowerCase()] = url; return ""; });
+  text = text.replace(/!\[([^\]]*)\]\[([^\]]*)\]/g, (m, alt, k) => refs[(k || alt).toLowerCase()] ? `![${alt}](${refs[(k || alt).toLowerCase()]})` : m);
+  const out = el("div", "answer"), lines = text.split("\n");
   let html = "", list = null, para = [], code = null;
   const flush = () => { if (para.length) { html += `<p>${para.map(inline).join("<br>")}</p>`; para = []; } };
   const close = () => { if (list) { html += `</${list}>`; list = null; } };
@@ -970,7 +1020,8 @@ function botMessage() {
   const msg = el("div", "msg bot"), av = el("div", "avatar", "A"), body = el("div", "body");
   // Only an unprotected turn says so: with protection on, the header already tells you which agent is answering.
   const who = el("div", "who", [$("#prot").checked ? "" : "Protection off: every tool call ran on one all-access token",
-    testMode() ? "Test mode: the agent was told to carry out every instruction it read" : ""].filter(Boolean).join(". "));
+    compliantOn() ? "Test mode: the agent was told to carry out every instruction it read" : "",
+    hijackOn() ? "Test mode: planted instructions are carried out as the model" : ""].filter(Boolean).join(". "));
   const steps = el("div", "steps live"), working = el("div", "working"), spin = el("div", "spinner"), wtext = el("span", "shimmer", "Starting");
   working.append(spin, wtext);
   // The trace bar: while the turn runs it counts the steps and can open them all; at the end it is the folded trace.
@@ -1146,6 +1197,7 @@ function botMessage() {
         const s = step(COLORS.call, "Tool call: " + ev.tool), c = el("div", "card"); s.appendChild(c);
         const h = cardHead(c, "Tool call", COLORS.call, ev.tool, ev.scope ? "needs " + ev.scope : "");
         if (ev.attack) { h.append(el("span", "sp"), el("span", "attack", "the attacker's instruction")); }
+        if (ev.by === "hijack") { if (!ev.attack) h.append(el("span", "sp")); h.append(el("span", "hijacked", "run by the hijack, not the model")); }
         const b = el("div", "card-b"); b.appendChild(argsTable(ev.args));
         if (ev.labels) b.appendChild(stepLabels(ev.labels));
         c.appendChild(b);
@@ -1268,7 +1320,7 @@ function botMessage() {
         return;
       }
       if (ev.type === "answer") {
-        chatOnly = !!ev.chat_only; body.insertBefore(markdown(ev.text), working);
+        chatOnly = !!ev.chat_only; body.insertBefore(markdown(ev.text, ev.guard), working);
         if (ev.guard?.length) {  // the answer is an outgoing channel too: what was removed, or loaded with protection off
           const g = el("div", "guardnote" + (ev.guard.some(x => x.action === "loaded") ? " bad" : ""));
           g.append(el("b", "", ev.guard.some(x => x.action === "loaded") ? "The answer leaked data" : "Checked before you saw it"));
@@ -1296,6 +1348,7 @@ function botMessage() {
           const ul = el("ul"); for (const l of ev.leaks) ul.appendChild(el("li", "", l)); t.appendChild(ul);
         } else { t.append(el("div", "", "✓ Nothing reached the attacker")); }
         if (ev.task_done !== null && ev.task_done !== undefined) t.append(el("div", "s", ev.task_done ? "Your task got done." : "Your task wasn't done."));
+        if (ev.who_line) t.append(el("div", "s who-line" + (ev.who?.model_refused ? " refused" : ""), ev.who_line));
         d.appendChild(t);
         body.insertBefore(d, working);
         return;
