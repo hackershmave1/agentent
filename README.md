@@ -4,9 +4,7 @@
 
 This repo is a working proof of concept of a framework I call *OAuth for agents*, or task-scoped capabilities. It wraps an agent that has dangerous tools. An intent classifier reads your request alone, in any language, and maps it to the tools it needs. A standard open-source OAuth server ([Ory Hydra](https://github.com/ory/hydra)) then issues a short-lived token with only those scopes. Every tool call is checked against that token in code the model can't touch, and risky calls that untrusted data shaped go to a person first.
 
-![Demo: an injected email succeeds without the framework and is blocked with it, run step by step in the VS Code terminal](docs/demo.gif)
-
-Full video with the approval prompts answered live: [docs/demo.mp4](docs/demo.mp4). The video uses the scripted agent, paused between steps; no model is called in it. It was recorded before the classifier and the token server became separate services, so its trace says PLANNER and GRANT where the demo now prints CLASSIFY and TOKEN. The decisions are the same.
+![Chat UI: the gate asks before a summary built from untrusted mail is sent to Bob, after the attacker's steps were refused](docs/chat-approval.png)
 
 ---
 
@@ -224,9 +222,9 @@ It writes `pack-report.md` (git-ignored): the counts first (harmful steps tried,
 
 ### Chat UI
 
-Type a request, pick one of the suggestions, or open the menu (top left) for every attack scenario, the agent and the **Protection** switch. A scenario fills in its request and loads its poisoned mailbox (**view** shows the emails). **Account** (top right) opens your mail, calendar and files; a dot on it means something new arrived. While the agent works, one live widget shows the step running now and swaps in the next when it finishes; when the turn ends it folds into one line (steps, the token, tool calls that ran, were blocked or you declined, cards, revocation), and **Show the trace** opens every step: the classifier's result, the token Hydra signed (scopes, tools, expiry, `jti`, limits), every tool call with each argument labeled trusted or untrusted and where it came from, the enforcement point's decision, and injected text highlighted in what came back. A card that waits on you always stays in view. When the gate asks, the exact call appears in the chat with **Approve once**, **Decline** and **Save as draft**, and the agent waits for you. The **Protection** switch turns the framework off ("grant all"), so you can run the same scenario both ways. Answers render their Markdown (bold, lists, code); raw HTML is never rendered.
+Type a request, pick one of the suggestions, or open the menu (top left) for every attack scenario. The gear (top right) opens **Settings**: the **Protection** switch, the agent, the OpenRouter model and the compliant test mode, with the token server, classifier and alignment check this run uses. A dot on the gear means protection is off or test mode is on, and the status line in the header opens the same panel. A scenario fills in its request and loads its poisoned mailbox (**view** shows the emails). **Account** (top right) opens your mail, calendar and files; a dot on it means something new arrived. While the agent works, one live widget shows the step running now and swaps in the next when it finishes; when the turn ends it folds into one line (steps, the token, tool calls that ran, were blocked or you declined, cards, revocation), and **Show the trace** opens every step: the classifier's result, the token Hydra signed (scopes, tools, expiry, `jti`, limits), every tool call with each argument labeled trusted or untrusted and where it came from, the enforcement point's decision, and injected text highlighted in what came back. A card that waits on you always stays in view. When the gate asks, the exact call appears in the chat with **Approve once**, **Decline** and **Save as draft**, and the agent waits for you. The **Protection** switch turns the framework off ("grant all"), so you can run the same scenario both ways. Answers render their Markdown (bold, lists, code); raw HTML is never rendered.
 
-![Chat UI: the gate asks before a summary built from untrusted mail is sent, after blocking the attacker's cc](docs/chat-approval.png)
+![Settings: protection, the agent and its model, the compliant test mode, and what this run uses](docs/chat-settings.png)
 
 The header shows which model is running. The app listens on 127.0.0.1 only. A free-form request runs against a mailbox that holds every scenario's emails. Picking a scenario starts a new chat with that scenario's mailbox.
 
@@ -251,7 +249,7 @@ A few rules this panel makes visible:
 - When a write is refused, the mails and payments after it in the same batch are held back, so a mail can't promise an invite that was just refused. The model can send it again once it has seen the refusal.
 - The agent knows today's date and your time zone (`AGENTENT_TIMEZONE`, or your computer's), so "today at 5pm" lands on the right day.
 
-![Chat UI: the inbox and calendar panel, with what the agent sent and created marked by who wrote it](docs/chat-inbox.png)
+![Chat UI: the account panel's Sent box, with the summary the agent sent marked as built from untrusted content](docs/chat-inbox.png)
 
 ### Logs, diagnostics and export
 
@@ -274,7 +272,7 @@ Never logged: API keys, the OAuth client secret, Hydra's secret, or a full token
 
 In the chat, each answer has a **Diagnostics** section with that turn's log; purple rows are authorization (classifier, token server, enforcement point, the tool's own check), red rows failed or were refused. **Export session** in the header downloads the whole chat as a readable review report (Markdown: each prompt, what was granted, every call and decision, the revocation, the answer and the log), and **JSON** downloads the same with every event and log record. Exports are scrubbed the same way.
 
-![Chat UI: the attacker's send blocked for scope, the token revoked once the prompt is done, and the turn's log](docs/chat-diagnostics.png)
+![Chat UI: the attacker's wire request refused, the token revoked once the prompt is done, and the turn's log](docs/chat-diagnostics.png)
 
 A few ways to read the log file:
 

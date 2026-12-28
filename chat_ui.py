@@ -122,6 +122,7 @@ class Handler(BaseHTTPRequestHandler):
                          if APP["agent"] == "openrouter" else [])
             self._json({"agent": APP["agent"], "agent_label": APP["agent_label"], "model": APP["model"],
                         "suggested_models": suggested,
+                        "alignment": getattr(APP["alignment"], "name", None) if APP["alignment"] else None,
                         "classifier_model": APP["classifier_model"] or (APP["model"] if APP["agent"] == "openrouter" else None),
                         "available": APP["available"], "token_server": APP["server"].name,
                         "scenarios": [scenario_json(s) for s in SCENARIOS],

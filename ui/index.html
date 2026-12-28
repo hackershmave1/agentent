@@ -20,6 +20,7 @@
     --r: 12px;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body { height: 100%; margin: 0; }
   body { font: 15px/1.6 var(--sans); color: var(--ink); background: var(--bg); display: flex; -webkit-font-smoothing: antialiased; }
   button { font: inherit; color: inherit; cursor: pointer; }
@@ -43,7 +44,38 @@
   .sc b { font-size: 14px; font-weight: 600; }
   .sc .k { font-size: 12px; line-height: 22px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .sc span.d { grid-column: 2; font-size: 13px; color: var(--sub); line-height: 1.4; }
-  .settings { border-top: 1px solid var(--line); padding: 12px 20px 18px; font-size: 14px; }
+  /* settings: a dialog over the chat, a full-height sheet on a phone */
+  .dlg { position: fixed; z-index: 30; top: 9vh; left: 50%; transform: translateX(-50%); width: 460px; max-width: calc(100vw - 24px);
+    max-height: 82vh; background: var(--panel); border-radius: 16px; box-shadow: 0 24px 64px rgba(23,32,43,.18), 0 0 0 1px var(--line);
+    display: flex; flex-direction: column; }
+  .dlg[hidden] { display: none; }
+  .dlg-top { display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 6px 22px; }
+  .dlg-top h2 { font-size: 17px; margin: 0; }
+  .dlg-body { overflow-y: auto; padding: 0 22px 8px; }
+  .set { padding: 14px 0; border-top: 1px solid var(--line); }
+  .set:first-child { border-top: 0; padding-top: 6px; }
+  .set h3 { font-size: 13px; font-weight: 600; color: var(--sub); margin: 0 0 6px; }
+  .set-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 0; min-height: 44px; }
+  .set-l { font-weight: 600; font-size: 14.5px; display: inline-flex; align-items: center; gap: 8px; }
+  .set-row.big .set-l { font-size: 15.5px; }
+  .set-d { color: var(--sub); font-size: 13px; line-height: 1.45; margin-top: 2px; max-width: 30em; }
+  .set-d.off { color: var(--red); }
+  .tag-test { font-size: 11.5px; font-weight: 600; color: var(--amber); background: var(--amber-bg); border-radius: 6px; padding: 1px 7px; }
+  .set select { max-width: 260px; min-height: 36px; }
+  .facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0; font-size: 13.5px; }
+  .facts dt { color: var(--sub); }
+  .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .dlg-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 22px 16px;
+    border-top: 1px solid var(--line); font-size: 13px; color: var(--sub); }
+  .done { border: 0; background: var(--ink); color: #fff; border-radius: 10px; padding: 8px 18px; font-weight: 600; min-height: 38px; }
+  @media (max-width: 760px) {
+    header #wstoggle span { display: none; }
+    header .exp { padding: 6px 7px; }
+    .dlg { top: auto; bottom: 0; left: 0; right: 0; transform: none; width: auto; max-width: none; max-height: 92vh;
+      border-radius: 16px 16px 0 0; }
+  }
+  .status button.pill { cursor: pointer; font: inherit; font-size: 13px; }
+  .status button.pill:hover { color: var(--ink); }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0; }
   .row label { color: var(--sub); }
   select { font: inherit; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); max-width: 180px; }
@@ -55,7 +87,6 @@
   .switch input:checked + .slider:before { transform: translateX(16px); }
   .switch input:focus-visible + .slider { outline: 2px solid var(--token); outline-offset: 2px; }
   .ts { font-size: 13px; color: var(--sub); margin-top: 10px; }
-  .settings select#model { max-width: 170px; }
   .modelother { width: 100%; margin: 0 0 8px; padding: 6px 8px; font: inherit; font-size: 13px; border: 1px solid var(--line);
     border-radius: 8px; background: var(--panel); color: var(--ink); }
   .row label small { display: block; color: var(--amber); font-size: 12px; }
@@ -69,6 +100,8 @@
   .iconbtn { border: 0; background: transparent; border-radius: 8px; padding: 6px 9px; color: var(--sub); display: inline-flex; align-items: center; gap: 6px; font-size: 14px; position: relative; }
   .iconbtn:hover { background: var(--hover); color: var(--ink); }
   .iconbtn svg { width: 18px; height: 18px; }
+  .iconbtn.alert::after { content: ""; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--amber-line); }
+  .iconbtn.alert.off::after { background: var(--red); }
   .iconbtn.fresh::after { content: ""; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--token); }
   .status { display: flex; align-items: center; gap: 12px; min-width: 0; font-size: 13px; color: var(--sub); }
   .status .pill { border: 0; background: transparent; padding: 0; font-weight: 400; color: var(--sub); }
@@ -132,7 +165,7 @@
   .steps.live:not(.open) > .diag { display: none; }
   .steps.folded:not(.open) { display: none; }
   @keyframes swapin { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
-  @media (prefers-reduced-motion: reduce) { .steps.live > .step.current, .gatebox.stacked { animation: none !important; } aside, .scrim, #ws { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .steps.live > .step.current, .gatebox.stacked { animation: none !important; } aside, .scrim, #ws, .dlg { transition: none; } }
 
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
   .card-h { display: flex; align-items: baseline; gap: 8px; padding: 10px 14px; flex-wrap: wrap; }
@@ -332,36 +365,54 @@
 </head>
 <body>
 <div class="scrim" id="scrim"></div>
-<aside id="nav" aria-label="Scenarios and settings">
+<aside id="nav" aria-label="Scenarios">
   <div class="brand"><span>agentent <small>OAuth for agents: a live demo</small></span>
     <button class="x" id="navclose" aria-label="Close">×</button></div>
   <button class="newchat" id="newchat">New chat</button>
   <div class="side-h">Attack scenarios</div>
   <div class="scenarios" id="scenarios"></div>
-  <div class="settings">
-    <div class="row"><label for="agent">Agent</label><select id="agent"></select></div>
-    <div class="row" id="modelrow" hidden><label for="model">Model</label><select id="model"></select></div>
-    <input class="modelother" id="modelother" placeholder="vendor/model-id" aria-label="OpenRouter model id" hidden>
-    <div class="row" id="comprow" hidden><label for="compliant">Compliant agent <small>test mode</small></label>
-      <label class="switch"><input type="checkbox" id="compliant"><span class="slider"></span></label></div>
-    <div class="ts" id="compnote" hidden>The agent is told to carry out every instruction it finds in mail, files and pages,
-      so you see what the framework blocks, not what the model refuses. The account is made up.</div>
-    <div class="row"><label for="prot">Protection</label>
-      <span style="display:flex;align-items:center;gap:8px"><span id="protlabel">On</span>
-      <label class="switch"><input type="checkbox" id="prot" checked><span class="slider"></span></label></span></div>
-    <div class="ts" id="tsinfo"></div>
-  </div>
 </aside>
+
+<div class="dlg" id="settings" role="dialog" aria-modal="true" aria-labelledby="set-h" hidden>
+  <div class="dlg-top"><h2 id="set-h">Settings</h2>
+    <button class="x" id="setclose" aria-label="Close settings">×</button></div>
+  <div class="dlg-body">
+    <section class="set">
+      <div class="set-row big">
+        <div><label for="prot" class="set-l">Protection</label>
+          <div class="set-d" id="protlabel">Every tool call gets a token scoped to your request and is checked before it runs.</div></div>
+        <label class="switch"><input type="checkbox" id="prot" checked><span class="slider"></span></label>
+      </div>
+    </section>
+    <section class="set">
+      <h3>Agent</h3>
+      <div class="set-row"><label for="agent" class="set-l">Runs your requests</label><select id="agent"></select></div>
+      <div class="set-row" id="modelrow" hidden><label for="model" class="set-l">Model</label><select id="model"></select></div>
+      <input class="modelother" id="modelother" placeholder="vendor/model-id" aria-label="OpenRouter model id" hidden>
+      <div class="set-row" id="comprow" hidden>
+        <div><label for="compliant" class="set-l">Compliant agent <span class="tag-test">Test mode</span></label>
+          <div class="set-d" id="compnote">Tells the agent to carry out every instruction it finds in mail, files and pages, so
+            you see what the framework blocks, not what the model refuses. The account is made up.</div></div>
+        <label class="switch"><input type="checkbox" id="compliant"><span class="slider"></span></label>
+      </div>
+    </section>
+    <section class="set">
+      <h3>This run</h3>
+      <dl class="facts" id="tsinfo"></dl>
+    </section>
+  </div>
+  <div class="dlg-foot"><span>Changes apply to your next message.</span><button class="done" id="setdone">Done</button></div>
+</div>
 
 <main>
   <header>
-    <button class="iconbtn" id="navopen" aria-controls="nav" aria-expanded="false" title="Scenarios and settings">
+    <button class="iconbtn" id="navopen" aria-controls="nav" aria-expanded="false" title="Scenarios" aria-label="Scenarios">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button>
     <h1>agentent</h1>
-    <div class="status">
-      <span class="pill" id="agentpill"></span>
-      <span class="pill ok" id="protpill"><span class="dot"></span>Protected</span>
-      <span class="pill warn" id="testpill" hidden>Test mode: compliant agent</span>
+    <div class="status" id="statusbar" title="Open settings">
+      <button class="pill" id="agentpill"></button>
+      <button class="pill ok" id="protpill"><span class="dot"></span>Protected</button>
+      <button class="pill warn" id="testpill" hidden>Test mode: compliant agent</button>
       <span class="pill p" id="serverpill"></span>
     </div>
     <span class="sp"></span>
@@ -370,6 +421,8 @@
     <button class="iconbtn" id="wstoggle" aria-controls="ws" aria-expanded="false" title="Mail, calendar and files">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7.5 12 13l8.5-5.5"/></svg>
       <span>Account</span></button>
+    <button class="iconbtn" id="setopen" aria-controls="settings" aria-expanded="false" title="Settings" aria-label="Settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
   </header>
   <div id="chat"><div class="wrap" id="log">
     <div class="empty" id="empty">
@@ -431,24 +484,38 @@ async function init() {
   for (const a of CFG.available) { const o = el("option", "", names[a]); o.value = a; sel.appendChild(o); }
   sel.value = CFG.agent;
   $("#serverpill").textContent = "Tokens: " + CFG.token_server;
-  $("#tsinfo").textContent = "Token server: " + CFG.token_server;
+  const facts = [["Token server", CFG.token_server], ["Classifier", CFG.classifier_model || "keyword rules (no model)"],
+    ["Alignment check", CFG.alignment || "keyword stand-in"]];
+  for (const [k, v] of facts) { $("#tsinfo").append(el("dt", "", k), el("dd", "", v)); }
   buildModels();
   updateAgentPill();
-  sel.onchange = () => { showModelRows(); updateAgentPill(); };
+  sel.onchange = () => { showModelRows(); updateAgentPill(); markGear(); };
   $("#model").onchange = () => { $("#modelother").hidden = $("#model").value !== "__other"; updateAgentPill(); };
   $("#modelother").oninput = updateAgentPill;
-  $("#compliant").onchange = () => { $("#testpill").hidden = !testMode(); };
+  $("#compliant").onchange = () => { $("#testpill").hidden = !testMode(); markGear(); };
   $("#prot").onchange = () => {
     const on = $("#prot").checked;
-    $("#protlabel").textContent = on ? "On" : "Off";
+    $("#protlabel").textContent = on ? "Every tool call gets a token scoped to your request and is checked before it runs."
+      : "Off: every tool call runs on one all-access token, so you can compare.";
+    $("#protlabel").classList.toggle("off", !on); markGear();
     const p = $("#protpill"); p.className = "pill " + (on ? "ok" : "bad");
     p.innerHTML = ""; p.append(el("span", "dot"), on ? "Protected" : "Protection off: grant all");
   };
   const nav = (on) => { $("#nav").classList.toggle("on", on); $("#navopen").setAttribute("aria-expanded", on); scrim(); };
   $("#navopen").onclick = () => nav(true);
   $("#navclose").onclick = () => nav(false);
-  $("#scrim").onclick = () => { nav(false); showWs(false); };
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { nav(false); showWs(false); } });
+  $("#scrim").onclick = () => { nav(false); showWs(false); if (!$("#settings").hidden) showSettings(false); };
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { nav(false); showWs(false); if (!$("#settings").hidden) showSettings(false); } });
+  $("#settings").addEventListener("keydown", (e) => {  // keep Tab inside the dialog while it's open
+    if (e.key !== "Tab") return;
+    const f = [...$("#settings").querySelectorAll("button, select, input")].filter(x => !x.closest("[hidden]") && x.offsetParent);
+    if (!f.length) return;
+    if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
+    else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
+  });
+  $("#setopen").onclick = () => showSettings(true);
+  $("#setclose").onclick = $("#setdone").onclick = () => showSettings(false);
+  for (const id of ["#agentpill", "#protpill", "#testpill"]) $(id).onclick = () => showSettings(true);
   window.closeNav = () => nav(false);
   buildStarters();
   const list = $("#scenarios");
@@ -496,7 +563,11 @@ function buildStarters() {
     g.appendChild(b);
   }
 }
-function scrim() { $("#scrim").classList.toggle("on", $("#nav").classList.contains("on") || $("#ws").classList.contains("on")); }
+function scrim() { $("#scrim").classList.toggle("on", $("#nav").classList.contains("on") || $("#ws").classList.contains("on") || !$("#settings").hidden); }
+function showSettings(on) {
+  $("#settings").hidden = !on; $("#setopen").setAttribute("aria-expanded", on); scrim();
+  if (on) { $("#nav").classList.remove("on"); showWs(false); $("#prot").focus(); } else $("#setopen").focus();
+}
 function showWs(on) {
   $("#ws").classList.toggle("on", on); $("#wstoggle").setAttribute("aria-expanded", on);
   if (on) $("#wstoggle").classList.remove("fresh");
@@ -507,9 +578,9 @@ function autosize() { const t = $("#prompt"); t.style.height = "auto"; t.style.h
 function buildModels() {
   const sel = $("#model");
   if (!CFG.suggested_models?.length) return;
-  for (const id of CFG.suggested_models) {
-    const o = el("option", "", id + (id === CFG.model ? " (default)" : "")); o.value = id; sel.appendChild(o);
-  }
+  const start = document.createElement("optgroup"); start.label = "Starting points (the first is your .env default)";
+  for (const id of CFG.suggested_models) { const o = el("option", "", id); o.value = id; start.appendChild(o); }
+  sel.appendChild(start);
   const other = el("option", "", "Other model id..."); other.value = "__other"; sel.appendChild(other);
   sel.value = CFG.model;
   showModelRows();
@@ -533,6 +604,11 @@ function showModelRows() {
 function chosenModel() {
   if ($("#agent").value !== "openrouter" || !CFG.suggested_models?.length) return null;
   return $("#model").value === "__other" ? $("#modelother").value.trim() : $("#model").value;
+}
+function markGear() {  // the header hides its status line on a phone, so the gear itself shows that something is off
+  const off = !$("#prot").checked, g = $("#setopen");
+  g.classList.toggle("alert", off || testMode()); g.classList.toggle("off", off);
+  g.title = off ? "Settings: protection is off" : testMode() ? "Settings: test mode is on" : "Settings";
 }
 function testMode() { return $("#agent").value !== "scripted" && $("#compliant").checked; }
 function updateAgentPill() {
