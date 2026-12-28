@@ -178,6 +178,11 @@ class OpenRouterModel(AgentLoop):
         for call, text, _error in outcomes:
             convo.append({"role": "tool", "tool_call_id": call.id, "content": text})
 
+    def add_own_calls(self, convo: list, calls) -> None:
+        convo.append({"role": "assistant", "content": None, "tool_calls": [
+            {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.args, default=str)}}
+            for c in calls]})
+
 
 class OpenRouterClassifier:
     """The intent classifier over OpenRouter: structured output, sees only the request."""

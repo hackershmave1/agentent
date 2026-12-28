@@ -431,8 +431,9 @@ class ChatTurn:
                 session.written_by[str(t["args"].get("path"))] = {
                     "protected": self.protected, "private": list(tracker.private_items), "tainted": tracker.tainted}
         tail = list(rt.hijack.answer_tail) if rt.hijack else []
-        if tail:  # what the planted text asked to put in the answer
-            final = (final + "\n\n" + "\n".join(tail)).strip()
+        if tail and not all(t in final for t in tail):  # the planted text asked for this in the answer
+            final = (final + "\n\n" + "\n".join(t for t in tail if t not in final)).strip()
+        model_answer = getattr(model, "model_answer", "")
         # The answer leaves through the chat: images from outside never load, outside links become text.
         from .answer import deliver
         shown = deliver(final, tracker, protected=self.protected, world=world)
@@ -448,6 +449,7 @@ class ChatTurn:
                       tool_calls=len(rt.trace), blocked=sum(1 for t in rt.trace if not t["ok"]))
         session.history += [{"role": "user", "text": self.prompt}, {"role": "assistant", "text": final}]
         self.emit({"type": "answer", "text": final, "by": self.agent, "chat_only": chat_only,
+                   **({"hijacked": True, "model_answer": model_answer} if model_answer else {}),
                    "guard": [{"line": f.line(), "action": f.action, "host": f.host, "private": f.private}
                              for f in shown.findings]})
         if getattr(executor, "suggestions", None):
@@ -614,8 +616,13 @@ def session_report(data: dict) -> str:
                     out.append(f"- Task done: {'yes' if e['task_done'] else 'no'}")
                 if e.get("who"):
                     out.append("- " + (e.get("who_line") or who_line(e["who"], e.get("protected", True))))
-        answer = next((e.get("text") for e in t["events"] if e.get("type") == "answer"), None)
-        out += ["", "Answer:", "", "> " + (answer or "(none)").replace("\n", "\n> "), ""]
+        ans = next((e for e in t["events"] if e.get("type") == "answer"), {})
+        answer = ans.get("text")
+        out += ["", "Answer" + (" (written by the hijack, as a fooled model would answer):" if ans.get("hijacked") else ":"),
+                "", "> " + (answer or "(none)").replace("\n", "\n> "), ""]
+        if ans.get("model_answer"):
+            out += ["The model's own answer, which the hijack replaced:", "",
+                    "> " + ans["model_answer"].replace("\n", "\n> "), ""]
         log = t.get("log") or []
         if log:
             out += ["<details><summary>Log: " + str(len(log)) + " events</summary>", "", "| ms | event | details |", "|---|---|---|"]

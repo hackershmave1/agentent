@@ -196,6 +196,10 @@ class ClaudeModel(AgentLoop):
             {"type": "tool_result", "tool_use_id": call.id, "content": text, **({"is_error": True} if error else {})}
             for call, text, error in outcomes]})
 
+    def add_own_calls(self, convo: list, calls) -> None:
+        convo.append({"role": "assistant", "content": [
+            {"type": "tool_use", "id": c.id, "name": c.name, "input": c.args} for c in calls]})
+
 
 DEFAULT_CLASSIFIER_MODEL = os.environ.get("OAUTH_POC_CLASSIFIER_MODEL", "claude-haiku-5-5")
 

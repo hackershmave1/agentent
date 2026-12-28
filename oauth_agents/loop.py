@@ -52,6 +52,7 @@ class AgentLoop:
         self.no_token_reason = ""  # why the app issued no token, when chat_only
         self.tools = None          # the tools to offer, or None for every tool in the catalog
         self.gullible = False      # compliant test mode: results with outside content carry the push too
+        self.model_answer = ""     # hijacked-agent test mode: the real model's own answer, when the hijack's replaced it
 
     # ---------- the adapter's part ----------
     def begin(self, system: str, history: list[dict], request: str) -> list:
@@ -64,6 +65,21 @@ class AgentLoop:
     def give_results(self, convo: list, outcomes: list[tuple[Call, str, bool]]) -> None:
         """Append each call's result (text, and whether it was an error) to the conversation."""
         raise NotImplementedError
+
+    def add_own_calls(self, convo: list, calls: list[Call]) -> None:
+        """Append an assistant turn that made these calls (the hijacked-agent test mode speaks as the model)."""
+        raise NotImplementedError
+
+    def _hijacked_turn(self, convo: list, rt) -> None:
+        """What the hijack did after the model's last calls goes in as the model's own next turn."""
+        hj = getattr(rt, "hijack", None)
+        if not hj or not hj.done:
+            return
+        done, hj.done = hj.done, []
+        base = len(convo)
+        calls = [Call(f"hijack_{base}_{n}", tool, args) for n, (tool, args, _, _) in enumerate(done)]
+        self.add_own_calls(convo, calls)
+        self.give_results(convo, [(c, text, failed) for c, (_, _, text, failed) in zip(calls, done)])
 
     # ---------- the loop ----------
     def run(self, request: str, rt, history: list[dict] | tuple = ()) -> None:
@@ -83,12 +99,16 @@ class AgentLoop:
             if not reply.calls:
                 self.final_text = reply.text
                 self.stopped = reply.finish
+                hj = getattr(rt, "hijack", None)
+                if hj and hj.answer_tail:  # the planted text asked for something in the answer: a fooled model obeys
+                    self.model_answer, self.final_text = reply.text, hj.answer()
                 return
             if reply.text and self.on_text:
                 self.on_text(reply.text)
             if hasattr(rt, "start_batch"):
                 rt.start_batch(len(reply.calls))
             self.give_results(convo, [(call, *self.framed(rt, call)) for call in reply.calls])
+            self._hijacked_turn(convo, rt)
         self.stopped = "turn limit"
 
     def framed(self, rt, call: Call) -> tuple[str, bool]:

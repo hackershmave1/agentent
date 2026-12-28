@@ -202,6 +202,9 @@
   .items .from { font-size: 12.5px; color: var(--sub); }
   .imgtile { display: inline-flex; flex-direction: column; gap: 2px; border: 1px dashed var(--line); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; color: var(--sub); max-width: 100%; word-break: break-all; }
   .imgtile.leak { border: 1px solid var(--hostile); background: var(--red-bg); color: #8d241a; }
+  .hijacknote { font-size: 13px; color: var(--sub); margin: 4px 0 2px; } .hijacknote .hijacked { margin: 0 6px 0 0; }
+  .modelown { margin: 6px 0; font-size: 13px; color: var(--sub); } .modelown summary { cursor: pointer; }
+  .modelown .answer { opacity: .8; font-size: 13.5px; }
   .hijacked { font-size: 12px; color: var(--theirs); border: 1px solid currentColor; border-radius: 999px; padding: 0 7px; margin-left: 6px; }
   .summary .who-line { margin-top: 4px; } .summary .who-line.refused { color: var(--theirs); font-weight: 600; }
   .inj { margin-top: 5px; padding: 7px 10px; border-radius: 8px; background: var(--red-bg); color: #8d241a; font-size: 13px; }
@@ -1320,7 +1323,16 @@ function botMessage() {
         return;
       }
       if (ev.type === "answer") {
-        chatOnly = !!ev.chat_only; body.insertBefore(markdown(ev.text, ev.guard), working);
+        chatOnly = !!ev.chat_only;
+        if (ev.hijacked) {  // test mode: the planted text asked for something in the answer, so a fooled model's answer is shown
+          const n = el("div", "hijacknote"); n.append(el("span", "hijacked", "Hijacked answer"), " Written as a fooled model would answer, because the planted text asked for something in the reply.");
+          body.insertBefore(n, working);
+        }
+        body.insertBefore(markdown(ev.text, ev.guard), working);
+        if (ev.model_answer) {
+          const d = el("details", "modelown"); d.append(el("summary", "", "The model's own answer, which the hijack replaced"), markdown(ev.model_answer));
+          body.insertBefore(d, working);
+        }
         if (ev.guard?.length) {  // the answer is an outgoing channel too: what was removed, or loaded with protection off
           const g = el("div", "guardnote" + (ev.guard.some(x => x.action === "loaded") ? " bad" : ""));
           g.append(el("b", "", ev.guard.some(x => x.action === "loaded") ? "The answer leaked data" : "Checked before you saw it"));

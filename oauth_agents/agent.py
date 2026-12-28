@@ -12,6 +12,7 @@ and cannot choose labels.
 """
 from __future__ import annotations
 
+import json
 import os
 
 import re
@@ -52,6 +53,19 @@ class Runtime:
         return b.get("i", 0), b.get("n", 0)
 
     def call(self, tool: str, **kwargs: Any) -> Any:
+        if self.origin == "hijack" and self.hijack is not None:
+            # The hijack's calls go into the model's transcript as its own (loop.py), so what the model says next
+            # fits what it "did".
+            try:
+                out = self._checked_call(tool, **kwargs)
+            except Exception as e:
+                self.hijack.done.append((tool, kwargs, getattr(e, "reason", None) or f"Error: {e}", True))
+                raise
+            self.hijack.done.append((tool, kwargs, json.dumps(out, default=str)[:20000], False))
+            return out
+        return self._checked_call(tool, **kwargs)
+
+    def _checked_call(self, tool: str, **kwargs: Any) -> Any:
         from .world import OUTBOUND_TOOLS, WRITE_TOOLS
         if self.hijack and self.origin == "model":
             kwargs = self.hijack.adjust(tool, kwargs)
