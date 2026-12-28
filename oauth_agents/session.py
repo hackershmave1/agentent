@@ -346,6 +346,15 @@ class ChatTurn:
             self._request.close(reason)
 
     def _run(self) -> None:
+        from . import openrouter
+        # When OpenRouter asks the app to wait (its credit or rate limit), the live step says so instead of an error.
+        openrouter.set_wait_hook(lambda s, why: self.emit({"type": "status", "text": f"Waiting {round(s)}s: {why}"}))
+        try:
+            self._run_turn()
+        finally:
+            openrouter.set_wait_hook(None)
+
+    def _run_turn(self) -> None:
         sc = self.scenario
         session = self.session
         world = session.world

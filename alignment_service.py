@@ -72,6 +72,9 @@ def make_checker(keyword: bool):
     if keyword:
         return KeywordChecker()
     config.load_env()
+    # A check that doesn't answer becomes a card, so don't sit out a long OpenRouter Retry-After here: the app's
+    # own timeout for a check is 30 seconds.
+    os.environ["AGENTENT_RETRY_MAX_S"] = str(min(float(os.environ.get("AGENTENT_RETRY_MAX_S") or 20), 20.0))
     prov = config.provider()
     model = os.environ.get("AGENTENT_ALIGNMENT_MODEL") or prov.classifier_model
     return ModelChecker(prov.name, model)
