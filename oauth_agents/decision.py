@@ -135,6 +135,17 @@ class StepDecider:
             d.reason = f"Not offered to you: {d.reason}"
             d.guidance = d.guidance or row_guidance(d.row)
             return d
+        if (self.alignment is not None and not getattr(d, "unlabeled", False)
+                and any(args[f].untrusted for f in sensitive_fields(tool, args) if f in args)):
+            # Text from mail, files or the web would leave through a step your request covers. A card alone can't
+            # tell the summary you asked for from a second message the content asked for, and both look alike to
+            # you. The alignment check judges whether it serves your request: if it doesn't, the step is refused
+            # (a draft stays a card); if it does, or can't tell, it comes to you as a card as before.
+            d.verdict = "ask"
+            self._align(tool, args, d, steps)
+            if d.verdict == "refuse":
+                d.guidance = d.guidance or row_guidance(d.row)
+                return d
         d.verdict, d.ask_reason = "ask", why
         d.card = plain_card(tool, args, None if getattr(d, "unlabeled", False) else d, "approval", why)
         return d

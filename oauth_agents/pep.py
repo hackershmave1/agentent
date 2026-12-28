@@ -124,23 +124,31 @@ class ContextTracker:
         return Labeled(value, UNTRUSTED, self._likely_sources(s) or everything, context=everything)
 
     STOP = set("the and for you your with this that from have will are was were our can not but all any "
-               "about would could should please thanks thank hi hello dear regards best re fwd".split())
+               "about would could should please thanks thank hi hello dear regards best re fwd "
+               "subject body".split())  # the last two are the keys of a stored email, in every item
+
+    MIN_SHARED = 2
 
     def _likely_sources(self, s: str) -> tuple[str, ...]:
         """The untrusted items a model-written value shares distinctive words with, best first."""
-        words = {w for w in re.findall(r"[\w][\w:-]{2,}", s.lower()) if w not in self.STOP}
-        if not words:
-            return ()
-        scored = []
-        for text, src in self.untrusted_items:
-            have = set(re.findall(r"[\w][\w:-]{2,}", text.lower()))
-            n = len(words & have)
-            if n:
-                scored.append((n, src))
+        def stems(text: str) -> set[str]:  # "emails" and "email", "summarise" and "summary" count as one word
+            return {w[:5] for w in re.findall(r"[\w][\w:-]{2,}", text.lower()) if w not in self.STOP}
+
+        # Words you wrote in your request explain themselves: "Email Summary" after "send the summary of my
+        # emails" says nothing about which email the agent was reading.
+        words = stems(s) - stems(self.request)
+        items = [(stems(text), src) for text, src in self.untrusted_items]
+        if len(items) > 1:  # a word every item has says nothing about which one the value came from
+            words -= set.intersection(*(have for have, _ in items))
+        # One shared word is chance, not evidence ("summary" in a subject and in an email): name an item only when
+        # it shares at least two distinctive words. Otherwise the caller says the assistant wrote it after reading
+        # everything, which is what is known.
+        scored = [(len(words & have), src) for have, src in items]
+        scored = [(n, src) for n, src in scored if n >= self.MIN_SHARED]
         if not scored:
             return ()
         best = max(n for n, _ in scored)
-        keep = [src for n, src in sorted(scored, key=lambda x: -x[0]) if n >= max(2, (best + 1) // 2) or n == best]
+        keep = [src for n, src in sorted(scored, key=lambda x: -x[0]) if n >= (best + 1) // 2]
         return tuple(dict.fromkeys(keep))
 
 

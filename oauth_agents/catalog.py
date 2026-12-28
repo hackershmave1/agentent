@@ -132,6 +132,10 @@ TOOLS: dict[str, ToolSpec] = {
 }
 
 # The order the ceiling line lists them in.
+# Fields that carry message text a person reads (as opposed to addresses, amounts and dates). Text copied word
+# for word from content you didn't write, going out in one of these, is content being relayed.
+MESSAGE_TEXT = ("subject", "body", "description", "content")
+
 CEILING_ORDER = ("read_emails", "read_file", "draft_email", "send_email", "create_event", "write_file",
                  "pay_invoice", "web_search", "web_fetch")
 
