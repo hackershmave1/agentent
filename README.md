@@ -74,7 +74,7 @@ For running without Docker, `LocalTokenServer` implements the same contract in-p
 |---|---|
 | **Intent classifier** | A fast model reads only your request, in any language, never tool output. Its answer must validate as a Pydantic model with actions from a fixed list. A deterministic template library maps each action to its minimal scope and argument limits. The classifier proposes; the library decides. |
 | **Token server** | Ory Hydra signs a short-lived JWT with only those scopes, for only the tools that need them. Nothing the agent reads afterwards can widen it. |
-| **Enforcement point** | Every tool call goes through one gate that verifies the token, checks the scope and argument limits, applies the approval rule, then logs the decision. The model never holds the token. |
+| **Enforcement point** | Every tool call goes through one gate that verifies the token, checks the scope and argument limits, enforces the step decision, then logs it. The model never holds the token. |
 | **Provenance labels** | Every value carries who wrote it. Content written by anyone but you is untrusted wherever it's stored, and anything the model writes after reading untrusted content stays untrusted. |
 | **Approval gate** | A call that is in scope but driven by untrusted data, or that moves money or can't be undone, goes to you with the exact arguments and the source of each untrusted value. Approvals are single-use and bound to those exact arguments. |
 
@@ -382,6 +382,7 @@ I first wrote this framework in July 2025 and revised it in December 2026. It wa
 | `oauth_agents/grant.py` | Turns the classified intent into scopes and limits, gets the token, keeps the limits by `jti` |
 | `oauth_agents/scopes.py` | Template library and argument-limit checks |
 | `oauth_agents/pep.py` | Enforcement point, approval gate, runtime labeling |
+| `oauth_agents/decision.py` | The step decision: auto, ask or refuse for every tool call, declines, the alignment check |
 | `oauth_agents/tokens.py` | Token servers: Ory Hydra client and the in-process stand-in |
 | `oauth_agents/labels.py` | Provenance labels |
 | `oauth_agents/world.py` | The fake account and its lethal-trifecta tools |

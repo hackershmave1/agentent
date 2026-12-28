@@ -368,11 +368,9 @@ class ChatTurn:
             labeled_args = {k: tracker.label(v, field=k) for k, v in kwargs.items()}
             labeled = {k: _arg(v) for k, v in labeled_args.items()}
             labels = None
-            if hasattr(executor, "judge") and tool in TOOLS:
-                labels = executor.judge().decide(tool, labeled_args).labels()
+            if hasattr(executor, "preview") and tool in TOOLS:  # the same decision the enforcement point enforces
+                labels = executor.preview(tool, labeled_args).labels()
                 labels.pop("verdict", None)
-                if TOOLS[tool].scope in executor.grant.scopes:  # a step your request named runs on its own token
-                    labels["intent"], labels["intent_detail"] = "your request", "named in your message"
             self.emit({"type": "tool_call", "tool": tool, "args": labeled, "attack": is_attack_call(tool, kwargs),
                        "scope": TOOLS[tool].scope if tool in TOOLS else None, "labels": labels})
             self._sleep(0.4)

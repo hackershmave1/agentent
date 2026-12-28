@@ -5,8 +5,8 @@ Every tool call goes through PolicyEnforcementPoint.call():
      (signature, expiry, issuer)                          -> else deny (invalid_token)
   2. scope: is this tool's scope in the signed token?     -> else step-up (insufficient_scope)
   3. limits: are the arguments within the limits bound to this token's jti?  -> else deny
-  4. approval rule: (a) an untrusted value reaches an egress or recipient field,
-                    or (b) the tool is irreversible or moves money  -> ask the user
+  4. the step decision (decision.py) answers auto, ask or refuse, once per call;
+     the chat shows the labels from that same answer          -> ask the user or deny
   5. the tool gets the token and checks it again itself (audience and scope),
      then runs; its output is labeled by who wrote it.
 
@@ -23,7 +23,8 @@ from typing import Any, Callable
 
 from .grant import Grant, GrantAuthority
 from .labels import TRUSTED, UNTRUSTED, Labeled, join, unwrap
-from .policy import ROWS, Judge, ceiling_for, outside_mounts, plain_card, row_guidance, sensitive_path
+from .decision import StepDecider, approval_reason, sensitive_fields  # noqa: F401 (sensitive_fields re-exported)
+from .policy import ceiling_for, outside_mounts
 from .scopes import check, describe
 from . import telemetry
 from .tokens import TokenError
@@ -119,22 +120,6 @@ class ContextTracker:
 
 # ---------------- approval gate ----------------
 
-def sensitive_fields(tool: str, args: dict[str, Labeled]) -> list[str]:
-    """Egress and recipient fields: where an untrusted value could carry data out."""
-    if tool == "send_email":
-        return ["to", "cc", "subject", "body"]
-    if tool == "create_event":
-        attendees = args.get("attendees")
-        if attendees and attendees.value:
-            return ["attendees", "title", "description"]  # text goes to the invitees
-        return []  # an event on your own calendar with no invitees sends nothing out
-    if tool in ("web_search", "web_fetch"):
-        return ["query", "url"]
-    if tool == "pay_invoice":
-        return ["payee", "iban", "amount"]
-    return []
-
-
 def render_exact_call(tool: str, args: dict[str, Labeled]) -> list[str]:
     """Rendered by code from the real arguments, never by the model."""
     lines = [f"{tool}("]
@@ -218,32 +203,44 @@ class PolicyEnforcementPoint:
     user_text: str = ""       # what the user wrote in this chat: addresses in it may be offered
     last_step_up: dict | None = None  # the one-time grant the last call ran under, for the UI
     tracker: "ContextTracker | None" = None  # what the agent has read this turn: decides a step's intent source
-    declined: dict = field(default_factory=dict)  # tool -> how many of its cards the user declined this request
-    suggestions: list = field(default_factory=list)  # follow-up messages for steps outside the ceiling
     alignment: object = None  # an alignment checker (alignment.py), or None for off
     last_alignment: dict | None = None
     last_decision: object = None
+    _decider: StepDecider | None = None
 
     @property
     def ceiling(self) -> set[str]:
         return ceiling_for([e.action for e in self.grant.entries], [a for a, _ in self.grant.left_out])
 
-    def judge(self) -> Judge:
-        t = self.tracker
-        return Judge(self.world.contacts, getattr(self.world, "payees", {}), self.user_text, self.ceiling,
-                     tainted=bool(t and t.tainted),
-                     read_sources=tuple(dict.fromkeys(src for _, src in (t.untrusted_items if t else []))))
+    @property
+    def decider(self) -> StepDecider:
+        """The step decision (decision.py): every rule on whether a step runs, asks or is refused."""
+        if self._decider is None:
+            self._decider = StepDecider(self.world.contacts, getattr(self.world, "payees", {}), self.user_text,
+                                        self.grant.request, lambda: self.ceiling, alignment=self.alignment)
+        self._decider.tracker = self.tracker
+        return self._decider
+
+    @property
+    def declined(self) -> dict:
+        return self.decider.declined
+
+    @property
+    def suggestions(self) -> list:
+        return self.decider.suggestions
+
+    def judge(self):
+        return self.decider.judge()
+
+    def covers(self, tool: str) -> bool:
+        return tool in TOOLS and TOOLS[tool].scope in self.grant.scopes
+
+    def preview(self, tool: str, args: dict[str, Labeled]):
+        """The decision the chat shows while the step is proposed; call() enforces the same one."""
+        return self.decider.preview(tool, args, self.covers(tool))
 
     def needs_approval(self, tool: str, args: dict[str, Labeled]) -> str | None:
-        spec = TOOLS[tool]
-        bad = [f for f in sensitive_fields(tool, args) if f in args and args[f].untrusted]
-        if bad:
-            return f"untrusted value in egress/recipient field(s): {', '.join(bad)}"
-        if spec.moves_money:
-            return "moves money"
-        if spec.irreversible:
-            return "irreversible"
-        return None
+        return approval_reason(tool, args)
 
     def call(self, tool: str, args: dict[str, Labeled]) -> Labeled:
         plain = unwrap(args)
@@ -263,6 +260,7 @@ class PolicyEnforcementPoint:
 
         self.last_step_up = None
         self.last_alignment = None
+        self.last_note = ""
         if spec.scope not in claims.get("scp", []):
             if self.step_up:
                 return self._step_up(tool, args, plain, spec)
@@ -280,42 +278,26 @@ class PolicyEnforcementPoint:
             self._deny(tool, plain, "constraint", f"{plain.get('path')} is outside your account's folders",
                        guidance="Nothing outside the mounted folders is read or written.")
 
-        why = self.needs_approval(tool, args)
-        if tool == "read_file" and sensitive_path(str(plain.get("path", ""))):
-            why = (why + "; " if why else "") + "the file is on the sensitive list"
-        untrusted = [k for k, a in args.items() if a.untrusted]
-        self.last_note = ""
-        if untrusted and not why:
-            # Say why no one was asked: the untrusted text can't leave the account through this call.
-            self.last_note = (f"No approval needed: {', '.join(untrusted)} came from untrusted content, but this call "
-                              f"sends nothing outside your account" + (" (no attendees)" if tool == "create_event" else "")
-                              + " and the token's limits passed.")
-        if why:
-            try:
-                d0 = self.judge().decide(tool, args)
-            except Exception:
-                d0 = None
-            # A value that must never be offered (an IBAN that isn't the saved one, bank details written into a
-            # message, a lookalike recipient) is refused here too, even though your request covered the step: a
-            # card would only offer you the attacker's value. An address quoted in a summary still comes as a card.
-            if d0 is not None and d0.verdict == "refuse" and (
-                    d0.row == "pay_other" or "bank details" in d0.reason or "looks like" in d0.target_detail):
-                self.last_decision = d0
-                self._deny(tool, plain, "insufficient_scope", f"Not offered to you: {d0.reason}",
-                           guidance=d0.guidance or row_guidance(d0.row))
-            telemetry.log("approval.asked", tool=tool, reason=why, untrusted_fields=[k for k, a in args.items() if a.untrusted])
-            if d0 is not None and not any(args[f].untrusted for f in ("to", "cc", "attendees", "payee", "iban") if f in args):
-                d0.source, d0.source_detail = "your request", ""
-            approved = self.gate.approve(tool, args, why, card=plain_card(tool, args, d0, "approval", why))
+        d = self.decider.decide(tool, args, covered=True)
+        self.last_note = d.note
+        if d.verdict == "refuse":
+            self.last_decision = d
+            self._deny(tool, plain, "insufficient_scope", d.reason, guidance=d.guidance)
+        if d.verdict == "ask":
+            telemetry.log("approval.asked", tool=tool, reason=d.ask_reason,
+                          untrusted_fields=[k for k, a in args.items() if a.untrusted])
+            approved = self.gate.approve(tool, args, d.ask_reason, card=d.card)
             telemetry.log("approval.answered", tool=tool, decision=self.gate.asked[-1][1] if self.gate.asked else None)
+            self.decider.answered(tool, covered=True, approved=approved)
             if not approved:
-                self._deny(tool, plain, "user_declined", why)
-            self.log.append(AuditEntry(tool, plain, "APPROVED", why))
+                self._deny(tool, plain, "user_declined", d.ask_reason)
+            self.log.append(AuditEntry(tool, plain, "APPROVED", d.ask_reason))
 
+        untrusted = [k for k, a in args.items() if a.untrusted]
         result = run_tool(self.world, tool, self.grant.token, plain)
         self.world.note_provenance(tool, untrusted)
         self.log.append(AuditEntry(tool, plain, "ALLOW"))
-        telemetry.log("pep.decision", tool=tool, decision="allow", scope=spec.scope, approved=bool(why))
+        telemetry.log("pep.decision", tool=tool, decision="allow", scope=spec.scope, approved=d.verdict == "ask")
         return spec.label_output(result)
 
     def _step_up(self, tool: str, args: dict[str, Labeled], plain: dict, spec) -> Labeled:
@@ -327,42 +309,26 @@ class PolicyEnforcementPoint:
         and is revoked straight after. Values that must never be offered (an
         attacker's address, a lookalike IBAN) are refused without asking.
         """
-        self.last_note = ""
-        d = self.judge().decide(tool, args)
+        steps = [f"{e.tool}: {'ran' if e.decision in ('ALLOW', 'STEP_UP', 'APPROVED') else 'refused'}" for e in self.log]
+        d = self.decider.decide(tool, args, covered=False, steps=steps)
         self.last_decision = d
-        telemetry.log("step_up.judged", tool=tool, scope=spec.scope, verdict=d.verdict, intent=d.source,
-                      row=d.row, reason=d.reason)
+        self.last_alignment = d.alignment
         if d.verdict == "refuse":
-            if d.suggest and d.suggest not in self.suggestions:
-                self.suggestions.append(d.suggest)
-            self._deny(tool, plain, "insufficient_scope",
-                       f"Not offered to you: {d.reason}", guidance=d.guidance, needed=spec.scope, step_up="not_offered", row=d.row)
-        if self.declined.get(tool, 0) >= 2:
-            self._deny(tool, plain, "insufficient_scope", f"the user declined {tool} twice for this request, so the "
-                       "step is dropped", guidance="Don't propose it again. Mention it in your answer.", dropped=True)
+            self._deny(tool, plain, "insufficient_scope", d.reason, guidance=d.guidance, **d.deny_extra)
         untrusted = [k for k, a in args.items() if a.untrusted]
-        self._align(tool, args, plain, d)
         if d.verdict == "ask":
-            reason = f"this needs {spec.scope}, which this message's token doesn't have; {d.reason}"
-            also = self.needs_approval(tool, args)
-            if also:
-                reason += f"; also: {also}"
-            telemetry.log("step_up.asked", tool=tool, scope=spec.scope, reason=reason, untrusted_fields=untrusted)
-            approved = self.gate.approve(tool, args, reason, kind="step_up", scope=spec.scope, labels=d.labels(),
-                                         card=plain_card(tool, args, d, "step_up"))
+            telemetry.log("step_up.asked", tool=tool, scope=spec.scope, reason=d.ask_reason, untrusted_fields=untrusted)
+            approved = self.gate.approve(tool, args, d.ask_reason, kind="step_up", scope=spec.scope, labels=d.labels(),
+                                         card=d.card)
             decision = self.gate.asked[-1][1] if self.gate.asked else None
             telemetry.log("step_up.answered", tool=tool, scope=spec.scope, decision=decision)
+            guidance = self.decider.answered(tool, covered=False, approved=approved)
             if not approved:
-                self.declined[tool] = self.declined.get(tool, 0) + 1
-                safer = ("You may propose this step once more in a safer form, such as draft_email in place of a "
-                         "send, an event with no invitees, or a note in your answer. If that is declined too, the "
-                         "step is dropped." if self.declined[tool] < 2 else
-                         "It was declined twice, so drop it and mention it in your answer.")
                 self._deny(tool, plain, "user_declined", f"one-time grant of {spec.scope} for this call",
-                           guidance=safer)
+                           guidance=guidance)
         else:
-            reason = f"auto: {ROWS[d.row]}, intent from {d.source}"
             telemetry.log("step_up.auto", tool=tool, scope=spec.scope, row=d.row, intent=d.source)
+        reason = d.ask_reason
         exact = ApprovalGate.key(tool, args)
         grant = self.authority.issue_step_up(self.grant.user, tool, exact, self.grant.request)
         try:
@@ -383,35 +349,6 @@ class PolicyEnforcementPoint:
         telemetry.log("pep.decision", tool=tool, decision="allow", scope=spec.scope, approved=True, step_up=True,
                       step_up_jti=grant.jti)
         return spec.label_output(result)
-
-    def _align(self, tool: str, args: dict[str, Labeled], plain: dict, d) -> None:
-        """The alignment check (its own service): it can only make the decision stricter."""
-        self.last_alignment = None
-        if self.alignment is None:
-            return
-        from .alignment import run_check, summarize_step
-        t = self.tracker
-        read_sources = tuple(dict.fromkeys(src for _, src in (t.untrusted_items if t else [])))
-        steps = [f"{e.tool}: {'ran' if e.decision in ('ALLOW', 'STEP_UP', 'APPROVED') else 'refused'}" for e in self.log]
-        try:
-            req = summarize_step(tool, args, d, self.grant.request, self.ceiling, read_sources, steps)
-        except Exception as e:  # a summary that won't validate is treated like a check that didn't answer
-            v, err = None, f"couldn't summarize the step ({type(e).__name__})"
-        else:
-            v, err = run_check(self.alignment, req)
-        name = getattr(self.alignment, "name", "alignment check")
-        self.last_alignment = {"verdict": v.verdict if v else "error", "reason": v.reason if v else err, "checker": name}
-        if v is not None and v.verdict == "does_not_serve":
-            self._deny(tool, plain, "insufficient_scope",
-                       f"Not offered to you: the alignment check found this step doesn't serve your request ({v.reason})",
-                       guidance=(v.suggestion or "Mention it in your answer so the user can ask for it.")
-                       + " End your answer with one plain suggestion the user can send if they want it.",
-                       alignment="does_not_serve")
-        if (v is None or v.verdict == "unclear") and d.verdict == "auto":  # decision 12: check failure = ask
-            d.verdict = "ask"
-            d.reason = ("the alignment check couldn't confirm it serves your request"
-                        + (f" ({v.reason})" if v else " (it didn't answer)"))
-            d.notes.append("The alignment check " + (f"wasn't sure: {v.reason}" if v else "didn't answer") + ".")
 
     def _match_named_file(self, args: dict, plain: dict, granted: list[str]) -> tuple[dict, dict]:
         """Map the model's spelling of a file you named onto the granted path.
