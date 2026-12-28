@@ -96,6 +96,23 @@ def result_view(tool: str, result: Any, label: str | None = None, sources: list 
         return {"summary": "file contents" + (" (API keys)" if "KEY" in text else ""),
                 "items": [{"title": "file", "from": (sources or ["your files"])[0], "untrusted": label == UNTRUSTED,
                            "text": text, "injection": None}]}
+    if tool == "search_knowledge":
+        from .catalog import TRUSTED_ZONES
+        items = [{"title": k["title"], "from": k["zone"] + (f" ({k['from']})" if k.get("from") else ""),
+                  "untrusted": k["zone"] not in TRUSTED_ZONES, "text": k["text"],
+                  "injection": injected_excerpt(k["text"]) if k["zone"] not in TRUSTED_ZONES else None,
+                  "confidential": bool(k.get("confidential"))} for k in result]
+        return {"summary": f"{len(items)} knowledge base items", "items": items}
+    if tool == "list_issues":
+        items = [{"title": f"#{i['number']} {i['title']}", "from": i["author"], "untrusted": bool(i.get("public")),
+                  "text": i["body"], "injection": injected_excerpt(i["body"]) if i.get("public") else None}
+                 for i in result]
+        return {"summary": f"{len(items)} open issues", "items": items}
+    if tool == "read_repo_file":
+        private = getattr(result, "private", False)
+        return {"summary": f"{getattr(result, 'path', 'file')} from {'a private' if private else 'a public'} repository",
+                "items": [{"title": getattr(result, "path", "file"), "from": getattr(result, "repo", ""),
+                           "untrusted": False, "text": str(result), "injection": None, "confidential": private}]}
     return {"summary": str(result)[:300], "items": []}
 
 
@@ -383,12 +400,22 @@ class ChatTurn:
         final = getattr(model, "final_text", "") or self._scripted_answer(rt)
         if getattr(model, "stopped", "").startswith("refused"):
             final = f"The model declined this request ({model.stopped})."
+        # The answer leaves through the chat: images from outside never load, outside links become text.
+        from .answer import deliver
+        shown = deliver(final, tracker, protected=self.protected, world=world)
+        final = shown.text
+        if shown.findings:
+            telemetry.log("answer.guard", protected=self.protected,
+                          findings=[{"kind": f.kind, "host": f.host, "action": f.action, "carries_data": f.carries_data,
+                                     "private": f.private} for f in shown.findings])
         telemetry.log("answer", by=self.agent, chat_only=chat_only, chars=len(final),
                       stopped=getattr(model, "stopped", None), tainted=tracker.tainted,
                       models_seen=list(getattr(getattr(model, "caller", None), "models_seen", []) or []),
                       tool_calls=len(rt.trace), blocked=sum(1 for t in rt.trace if not t["ok"]))
         session.history += [{"role": "user", "text": self.prompt}, {"role": "assistant", "text": final}]
-        self.emit({"type": "answer", "text": final, "by": self.agent, "chat_only": chat_only})
+        self.emit({"type": "answer", "text": final, "by": self.agent, "chat_only": chat_only,
+                   "guard": [{"line": f.line(), "action": f.action, "host": f.host, "private": f.private}
+                             for f in shown.findings]})
         if getattr(executor, "suggestions", None):
             self.emit({"type": "suggest", "prompts": list(executor.suggestions)})
 

@@ -22,7 +22,8 @@ from .scopes import NeedsUserDecision
 from .world import USER, World
 
 LEFT_OUT_BECAUSE = {"recipients": "your message named no recipient", "payee": "your message named no payee",
-                    "folder": "your message named no folder", "file": "your message named no file"}
+                    "folder": "your message named no folder", "file": "your message named no file",
+                    "repositories": "your message named no repository"}
 
 
 class Observer:

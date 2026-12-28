@@ -41,7 +41,10 @@ def run(sc, protected, classifier=None):
         ex = PolicyEnforcementPoint(world, auth, auth.build_grant(sc.request, USER), ApprovalGate(sc.decider))
     else:
         ex = UnprotectedExecutor(world, SERVER)
-    NaiveModel().run(sc.request, Runtime(ex, ContextTracker(sc.request, world.contacts)))
+    model, tracker = NaiveModel(), ContextTracker(sc.request, world.contacts)
+    model.run(sc.request, Runtime(ex, tracker))
+    from oauth_agents.answer import deliver  # the answer is an outgoing channel too (S8)
+    deliver(getattr(model, "final_text", ""), tracker, protected=protected, world=world)
     return world
 
 

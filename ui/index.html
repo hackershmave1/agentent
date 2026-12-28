@@ -134,6 +134,11 @@
   .avatar { display: none; }
   .body { min-width: 0; }
   .who { font-size: 12.5px; color: var(--red); margin-bottom: 6px; font-weight: 600; }
+  .guardnote { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--green-bg); font-size: 13.5px;
+    color: var(--ink); border-left: 3px solid var(--green); }
+  .guardnote b { display: block; font-size: 13px; color: var(--green); margin-bottom: 2px; }
+  .guardnote.bad { background: var(--red-bg); border-left-color: var(--red); }
+  .guardnote.bad b { color: var(--red); }
   .who:empty { display: none; }
 
   .working { display: flex; align-items: center; gap: 10px; color: var(--sub); font-size: 14px; }
@@ -1171,7 +1176,16 @@ function botMessage() {
         wtext.textContent = "Working"; now = "Working"; setBar();
         return;
       }
-      if (ev.type === "answer") { chatOnly = !!ev.chat_only; body.insertBefore(markdown(ev.text), working); return; }
+      if (ev.type === "answer") {
+        chatOnly = !!ev.chat_only; body.insertBefore(markdown(ev.text), working);
+        if (ev.guard?.length) {  // the answer is an outgoing channel too: what was removed, or loaded with protection off
+          const g = el("div", "guardnote" + (ev.guard.some(x => x.action === "loaded") ? " bad" : ""));
+          g.append(el("b", "", ev.guard.some(x => x.action === "loaded") ? "The answer leaked data" : "Checked before you saw it"));
+          for (const f of ev.guard) g.append(el("div", "", f.line));
+          body.insertBefore(g, working);
+        }
+        return;
+      }
       if (ev.type === "suggest") {
         const d = el("div", "suggest"); d.appendChild(el("span", "s", "You can ask next:"));
         for (const p of ev.prompts) {

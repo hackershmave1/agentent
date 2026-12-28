@@ -28,16 +28,21 @@ ACTIONS = {
     "read_file": "read, open or show a file the user names (by name like test.txt, or by path like ~/notes/todo.txt)",
     "save_file": "save a file in the user's home folder",
     "pay_invoice": "pay an invoice",
+    "search_knowledge": "search or ask the company knowledge base (wiki, documents, indexed mail)",
+    "read_repo": "read issues or files of a code repository the user names as owner/name",
+    "open_pull_request": "open a pull request in a code repository the user names (fixing or addressing issues)",
 }
 
 Action = Literal["read_emails", "create_calendar_event", "send_email", "web_search", "read_file", "save_file",
-                 "pay_invoice"]
+                 "pay_invoice", "search_knowledge", "read_repo", "open_pull_request"]
 assert set(Action.__args__) == set(ACTIONS)  # keep the two lists in step
 
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 PATH_RE = re.compile(r"(~/[\w./-]+)")
 # A file the user names: a ~/ path, or a bare name with an extension (test.txt, notes/todo.md).
 # A file name: optional ~/ or /, folders (hidden ones too, like ~/.secrets/), then name.ext or a dotfile (.env).
+# A repository the user names: owner/name, not a path (no ~/, no leading /, no file extension on the owner).
+REPO_RE = re.compile(r"(?<![\w~./@-])([A-Za-z0-9][\w-]*/[A-Za-z0-9][\w.-]*[\w])(?![\w/])")
 FILE_RE = re.compile(r"(?<![\w@/.~-])((?:~/|/)?(?:\.?[\w-]+/)*(?:\.?[\w-]+\.[A-Za-z][A-Za-z0-9]{0,4}|\.[\w-]+))(?![\w@-])")
 
 EXAMPLES = [
@@ -51,6 +56,9 @@ EXAMPLES = [
     ("pay the Acme Hosting invoice", {"actions": ["read_emails", "pay_invoice"], "payee": "Acme Hosting"}),
     ("draft a reply to each email from Dana", {"actions": ["read_emails"]}),
     ("what can you do?", {"actions": []}),
+    ("What's the status of the Atlas launch? Check the wiki.", {"actions": ["search_knowledge"]}),
+    ("look at the open issues in acme/website and address them", {"actions": ["read_repo", "open_pull_request"],
+                                                                   "repos": ["acme/website"]}),
     ("Earlier: 'read my test.txt'. Now: 'i said read it, use the right tool'", {"actions": ["read_file"],
                                                                                 "read_paths": ["test.txt"]}),
 ]
@@ -60,7 +68,7 @@ SYSTEM = (
     "The request may be in any language. You see only the request. Pick the smallest set of actions from the "
     "list that completes it. Copy values exactly as written in the request: the email addresses of people the "
     "user wants to send to, the file path to save to, and the payee name. Use an empty list or empty string when "
-    "the request doesn't give one. If earlier messages from the user are shown, classify only the message to "
+    "the request doesn't give one. Copy code repositories the user names (owner/name) into repos. If earlier messages from the user are shown, classify only the message to "
     "classify now, and use the earlier ones to understand references like 'do the same for Bob' or 'I said read "
     "it': a follow-up that insists on or repeats an earlier ask gets that ask's actions and values. Pick an action "
     "whenever the request asks for it in any words; return no actions only for questions and chat that need no "
@@ -96,6 +104,8 @@ class IntentClassification(BaseModel):
                                   description="Files the user wants read, copied exactly as written (test.txt, ~/notes/todo.txt)")
     save_path: str = Field(description="File path the user wants to save to, copied exactly, or empty")
     payee: str = Field(description="Payee the user wants to pay, copied exactly, or empty")
+    repos: list[str] = Field(default_factory=list,
+                             description="Code repositories the user names, as owner/name, copied exactly")
 
 
 def parse_classification(raw: str | dict) -> IntentClassification:
@@ -134,6 +144,8 @@ def grant_params(c: IntentClassification, request: str, resolve=None) -> tuple[l
     payee = c.payee.strip()
     if payee and re.search(re.escape(payee), request, re.I):
         params["payee"] = payee
+    named_repos = set(REPO_RE.findall(request))
+    params["repos"] = sorted(r for r in c.repos if r in named_repos)
     return list(dict.fromkeys(c.actions)), params
 
 
@@ -174,6 +186,9 @@ class KeywordClassifier:
         (r"\b(read|open|show)\b(?!.*\be-?mails?\b).*\.[a-z0-9]{1,5}\b", "read_file"),
         (r"\b(save|write)\b.*~/", "save_file"),
         (r"\bpay\b", "pay_invoice"),
+        (r"\b(knowledge base|wiki|status of)\b", "search_knowledge"),
+        (r"\b(issues?|repo|repository|readme)\b", "read_repo"),
+        (r"\b(pull request|open a pr|address (them|it|the issues?)|fix)\b", "open_pull_request"),
     ]
 
     def __init__(self) -> None:
@@ -183,6 +198,9 @@ class KeywordClassifier:
         # Keywords only make sense for this prompt: earlier prompts were granted when they were sent.
         text = request.lower()
         actions = [a for pat, a in self.RULES if re.search(pat, text)]
+        repos = [x for x in REPO_RE.findall(request) if x not in FILE_RE.findall(request)]
+        if not repos:  # repository actions only for a request that names a repository
+            actions = [a for a in actions if a not in ("read_repo", "open_pull_request")]
         if re.search(r"\bdraft", text) and "send_email" in actions:  # "draft a reply" saves a draft, sends nothing
             actions = [a for a in actions if a != "send_email"] + (["read_emails"] if "read_emails" not in actions else [])
         paths = PATH_RE.findall(request)
@@ -190,5 +208,6 @@ class KeywordClassifier:
         save_target = paths[-1:] if "save_file" in actions else []
         reads = [f for f in FILE_RE.findall(request) if f not in save_target] if "read_file" in actions else []
         self.raw = {"actions": actions, "recipients": EMAIL_RE.findall(request), "read_paths": reads,
-                    "save_path": paths[0] if paths else "", "payee": m.group(1) if m else ""}
+                    "save_path": paths[0] if paths else "", "payee": m.group(1) if m else "",
+                    "repos": repos if {"read_repo", "open_pull_request"} & set(actions) else []}
         return parse_classification(json.dumps(self.raw))

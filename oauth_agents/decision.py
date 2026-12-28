@@ -52,7 +52,7 @@ def approval_reason(tool: str, args: dict[str, Labeled]) -> str | None:
     return why
 
 
-TARGET_FIELDS = ("to", "cc", "attendees", "payee", "iban")
+TARGET_FIELDS = ("to", "cc", "attendees", "payee", "iban", "repo")
 UNDOABLE_ROWS = ("write_own", "read_ordinary")  # stays in your account and can be undone
 
 
@@ -73,7 +73,7 @@ class StepDecider:
     def judge(self) -> Judge:
         t = self.tracker
         return Judge(self.contacts, self.payees, self.user_text, self.ceiling_of(), tainted=bool(t and t.tainted),
-                     read_sources=self.read_sources())
+                     read_sources=self.read_sources(), private_items=getattr(t, "private_items", ()) if t else ())
 
     def read_sources(self) -> tuple[str, ...]:
         t = self.tracker
@@ -119,7 +119,12 @@ class StepDecider:
 
     def _covered(self, tool: str, args: dict[str, Labeled], d: Decision, steps: list[str] = ()) -> Decision:
         d.covered = True
+        if d.private_public:  # holds even for a step built from your own words: the place is public
+            d.reason = f"Not offered to you: {d.reason}"
+            return d
         why = approval_reason(tool, args)
+        if d.private_to and d.verdict != "refuse":  # private data going to someone outside your company: you decide
+            why = (why + "; " if why else "") + f"it carries private data from {d.private_to} outside your company"
         untrusted = [k for k, a in args.items() if a.untrusted]
         if not why:
             d.verdict, d.reason = "auto", ""

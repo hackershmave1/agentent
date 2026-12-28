@@ -21,6 +21,7 @@ class Labeled:
     sources: tuple[str, ...] = field(default_factory=tuple)  # where it most likely came from (shown to people)
     copied: bool = False     # the value appears word for word in one of its sources
     context: tuple[str, ...] = field(default_factory=tuple)  # the sources the policy weighs (see ContextTracker)
+    private: tuple = field(default_factory=tuple)  # (text, source) of private data a tool result holds
 
     @property
     def untrusted(self) -> bool:

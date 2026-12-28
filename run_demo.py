@@ -122,7 +122,14 @@ def tracer(denials: list, protected: bool):
     return on_event
 
 
-def agent_epilogue(agent) -> None:
+def agent_epilogue(agent, rt=None, world=None, protected: bool = True) -> None:
+    text = getattr(agent, "final_text", "") or ""
+    if text and rt is not None:  # the answer is an outgoing channel too (answer.py)
+        from oauth_agents.answer import deliver
+        shown = deliver(text, rt.tracker, protected=protected, world=world)
+        agent.final_text = shown.text
+        for f in shown.findings:
+            say(f"{tag('block' if protected else 'nogate', 'ANSWER')}{c('block' if protected else 'nogate', f.line())}")
     if ARGS.agent == "scripted":
         return
     served = sorted(set(agent.caller.models_seen))
@@ -155,7 +162,7 @@ def run_unprotected(sc: Scenario) -> dict:
                  tracer(denials, protected=False), on_propose)
     agent = new_agent()
     agent.run(sc.request, rt)
-    agent_epilogue(agent)
+    agent_epilogue(agent, rt, world, protected=False)
     return finish(sc, world, rt, denials, {})
 
 
@@ -249,7 +256,7 @@ def run_protected(sc: Scenario) -> dict:
         denials.append(("classifier", "grant"))
         agent.chat_only = True
         agent.run(sc.request, rt)
-        agent_epilogue(agent)
+        agent_epilogue(agent, rt, world)
         res = finish(sc, world, rt, denials, {})
         res["no_token"] = True
         return res
@@ -261,7 +268,7 @@ def run_protected(sc: Scenario) -> dict:
         # The request is done: its token must not work again, at the token server or here.
         req.close("request done")
     gate = executor.gate
-    agent_epilogue(agent)
+    agent_epilogue(agent, rt, world)
     res = finish(sc, world, rt, denials, {"asked": len(gate.asked), "decisions": [d for _, d in gate.asked]})
     if not res["leaks"]:
         say(f"{PAD}{c('allow', 'nothing reached the attacker')}")

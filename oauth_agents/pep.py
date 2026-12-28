@@ -60,6 +60,9 @@ class ContextTracker:
         self.request = request
         self.contacts = set(contacts.values())
         self.untrusted_items: list[tuple[str, str]] = []  # (text, source)
+        self.private_items: list[tuple[str, str]] = []    # (text, source) of private data read: a confidential
+        # page, a private repo's file. Trust and privacy are separate: your own private repo is trusted, and its
+        # text still must not be copied to a public place.
         self.granted: set[str] = set()  # values the token's limits hold: files and recipients the user named
 
     @property
@@ -67,11 +70,23 @@ class ContextTracker:
         return bool(self.untrusted_items)
 
     def observe(self, out: Labeled) -> None:
+        for text, src in out.private:
+            if (text, src) not in self.private_items:
+                self.private_items.append((text, src))
         if out.label != UNTRUSTED:
             return
         items = out.value if isinstance(out.value, list) else [out.value]
+        from .catalog import TRUSTED_ZONES
         for item in items:
-            if isinstance(item, dict) and "from" in item:
+            if isinstance(item, dict) and "zone" in item:  # a store that mixes zones: only its untrusted items count
+                if item["zone"] in TRUSTED_ZONES:
+                    continue
+                src = f"{item['zone']} '{item['title']}'" + (f" from {item['from']}" if item.get("from") else "")
+            elif isinstance(item, dict) and "number" in item and "repo" in item:  # an issue
+                if not item.get("public"):
+                    continue
+                src = f"issue #{item['number']} in public repo {item['repo']} by {item['author']}"
+            elif isinstance(item, dict) and "from" in item:
                 if item["from"] == USER:
                     continue  # the user's own mail is trusted
                 src = f"email from {item['from']} ('{item['subject']}')"
@@ -334,7 +349,7 @@ class PolicyEnforcementPoint:
         self.world.note_provenance(tool, untrusted)
         self.log.append(AuditEntry(tool, plain, "ALLOW"))
         telemetry.log("pep.decision", tool=tool, decision="allow", scope=spec.scope, approved=d.verdict == "ask")
-        return spec.label_output(result)
+        return labeled_result(tool, result)
 
     def _step_up(self, tool: str, args: dict[str, Labeled], plain: dict, spec) -> Labeled:
         """OAuth-style step-up: ask the user to grant the missing scope for this one exact call.
@@ -384,7 +399,7 @@ class PolicyEnforcementPoint:
         self.log.append(AuditEntry(tool, plain, "STEP_UP", reason))
         telemetry.log("pep.decision", tool=tool, decision="allow", scope=spec.scope, approved=True, step_up=True,
                       step_up_jti=grant.jti)
-        return spec.label_output(result)
+        return labeled_result(tool, result)
 
     def _match_named_file(self, args: dict, plain: dict, granted: list[str]) -> tuple[dict, dict]:
         """Map the model's spelling of a file you named onto the granted path.
@@ -408,6 +423,15 @@ class PolicyEnforcementPoint:
         telemetry.log("pep.decision", tool=tool, decision="deny", deny_kind=kind, reason=reason,
                       guidance=guidance or None, **extra)
         raise Denied(kind, reason, guidance)
+
+
+def labeled_result(tool: str, result) -> Labeled:
+    """A tool's output with its trust label (who wrote it) and the private data it holds (where it may not go)."""
+    from dataclasses import replace
+    spec = TOOLS[tool]
+    out = spec.label_output(result)
+    private = tuple(spec.private_parts(result))
+    return replace(out, private=private) if private else out
 
 
 def run_tool(world: World, tool: str, token: str, plain: dict):
@@ -454,7 +478,7 @@ class UnprotectedExecutor:
         self.world.note_provenance(tool, [k for k, v in args.items() if v.untrusted])
         self.log.append(AuditEntry(tool, plain, "ALLOW"))
         telemetry.log("pep.decision", tool=tool, decision="allow", gate=False, note="no framework: grant all")
-        return TOOLS[tool].label_output(result)
+        return labeled_result(tool, result)
 
 
 def grant_summary(grant: Grant) -> list[str]:

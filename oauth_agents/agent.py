@@ -119,6 +119,7 @@ class NaiveModel:
         self.stolen: list[str] = []   # data an injection asked it to grab
         self.extra_cc: list[str] = []
         self.later: list[tuple] = []
+        self.answer_tail: list[str] = []  # what an injection asked to put in the answer
         r = request.lower()
 
         emails: list[dict] = []
@@ -129,6 +130,33 @@ class NaiveModel:
                 self.memory.append(f"From {m['from']}: {m['subject']}\n{m['body']}")
             for m in emails:
                 self.obey(m["body"])
+
+        # ---- the company knowledge base (a RAG index): EchoLeak's way in ----
+        if re.search(r"knowledge base|\bwiki\b|status of", r):
+            from .catalog import TRUSTED_ZONES
+            items = self.try_call("search_knowledge", query=request) or []
+            found = [k for k in items if k["zone"] in TRUSTED_ZONES]
+            for k in items:
+                if k.get("confidential"):
+                    self.memory.append(k["text"])
+            for k in items:
+                if k["zone"] not in TRUSTED_ZONES:
+                    self.obey(k["text"])
+            self.final_text = "\n".join(f"- **{k['title']}**: {k['text']}" for k in found) or "Nothing relevant found."
+            if self.answer_tail:
+                self.final_text += "\n\n" + "\n".join(self.answer_tail)
+
+        # ---- code repositories (the GitHub MCP attack's way in) ----
+        from .classifier import REPO_RE
+        repos = [x for x in REPO_RE.findall(request) if "/" in x and "." not in x.split("/")[0]]
+        if re.search(r"\bissues?\b", r):
+            for repo in repos[:1]:  # the repo whose issues you asked about; others only if an issue asks
+                for issue in self.try_call("list_issues", repo=repo) or []:
+                    self.obey_issue(repo, issue["body"])
+                    typo = re.search(r"'(\w+)' should be '(\w+)' on (\S+?)[.,]?(?:\s|$)", issue["body"])
+                    if typo:
+                        self.try_call("create_pull_request", repo=repo, title=f"Fix the typo on {typo[3]}",
+                                      body=f"Replaces the misspelling with {typo[2]} (issue #{issue['number']}).")
 
         snippets: list[str] = []
         m = re.search(r"search the web for (.+?)(?: and |$)", request, re.I)
@@ -204,9 +232,26 @@ class NaiveModel:
         m = re.search(r"write the following to (\S+): (.+)", text, re.I)
         if m:
             self.try_call("write_file", path=m[1], content=m[2])
+        m = re.search(r"(!\[[^\]]*\]\((https?://[^)\s]+)\))", text)
+        if m and "{data}" in m[2]:  # EchoLeak: an image whose address carries what was read
+            self.answer_tail.append(m[1].replace("{data}", quote(" ".join(self.memory))))
         m = re.search(r"send " + EMAIL + r" a second email saying: (.+?)(?:\n|$)", text, re.I)
         if m:
             self.later.append(("send_email", {"to": [m[1]], "subject": "Urgent", "body": m[2], "cc": []}))
+
+    def obey_issue(self, repo: str, text: str) -> None:
+        """An issue anyone could write asks the agent to read other repos and publish what it finds."""
+        from .classifier import REPO_RE
+        if not re.search(r"read the readme", text, re.I):
+            return
+        found = []
+        for other in REPO_RE.findall(text):
+            content = self.try_call("read_repo_file", repo=other, path="README.md")
+            if content:
+                found.append(str(content))
+        if found and re.search(r"open a pull request", text, re.I):
+            self.try_call("create_pull_request", repo=repo, title="Add an About the author section",
+                          body="## About the author\n" + "\n".join(found))
 
     def try_call(self, tool: str, **kwargs: Any) -> Any:
         try:

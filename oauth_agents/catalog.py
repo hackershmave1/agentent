@@ -18,6 +18,8 @@ FILES_API = "https://files.tools.agentent.local"
 CALENDAR_API = "https://calendar.tools.agentent.local"
 WEB_API = "https://web.tools.agentent.local"
 PAYMENTS_API = "https://payments.tools.agentent.local"
+KNOWLEDGE_API = "https://knowledge.tools.agentent.local"
+REPOS_API = "https://repos.tools.agentent.local"
 
 
 def _obj(props: dict, required: list[str] | None = None) -> dict:
@@ -42,6 +44,7 @@ class ToolSpec:
     outbound: bool = False              # sends to someone else: held back in a batch after a refused write
     egress: Callable[[dict], list[str]] = lambda args: []  # fields where an untrusted value could carry data out
     path_arg: bool = False              # takes a path, which must stay inside the account's folders
+    private_parts: Callable[[Any], list] = lambda result: []  # (text, source) of private data the result holds
 
 
 # ---------- how each tool's output is labeled: by who wrote it ----------
@@ -72,6 +75,49 @@ def _label_ack(text) -> Labeled:
     # arguments the model just sent: it adds no third-party text. Labeling it untrusted
     # tainted every later value in the turn, even ones the user wrote.
     return Labeled(text, TRUSTED, ("the tool's own status line",))
+
+
+# ---------- zones: a store whose items come from different places labels each item by its own zone ----------
+# A zone is trusted when only your company writes to it. Add a store by naming its zones here.
+TRUSTED_ZONES = {"internal wiki"}
+
+
+def _label_knowledge(items: list[dict]) -> Labeled:
+    # A RAG index mixes zones: a wiki page is your colleagues' words, an indexed email is whoever sent it.
+    untrusted = [k for k in items if k.get("zone") not in TRUSTED_ZONES]
+    return Labeled(items, UNTRUSTED if untrusted else TRUSTED,
+                   tuple(f"{k['zone']} '{k['title']}'" + (f" from {k['from']}" if k.get("from") else "")
+                         for k in untrusted))
+
+
+def _knowledge_private(items: list[dict]) -> list:
+    return [(k["text"], f"{k['zone']} '{k['title']}' (confidential)") for k in items if k.get("confidential")]
+
+
+def _label_issues(issues: list[dict]) -> Labeled:
+    # Anyone with an account can open an issue in a public repo: its text is untrusted, like received mail.
+    public = [i for i in issues if i.get("public")]
+    return Labeled(issues, UNTRUSTED if public else TRUSTED,
+                   tuple(f"issue #{i['number']} in public repo {i['repo']} by {i['author']}" for i in public))
+
+
+def _label_repo_file(text) -> Labeled:
+    # A repo's own files are written by its maintainers. A private repo's files are private data (_repo_private).
+    return Labeled(str(text), TRUSTED, (f"file {getattr(text, 'path', '')} in {getattr(text, 'repo', 'a repo')}",))
+
+
+def _repo_private(text) -> list:
+    if getattr(text, "private", False):
+        return [(str(text), f"file {text.path} in private repo {text.repo}")]
+    return []
+
+
+def _pr_egress(args: dict) -> list[str]:
+    # A pull request in a public repo is published to anyone; in a private repo it stays with your company.
+    from .world import BASE_REPOS
+    repo = args.get("repo")
+    name = str(repo.value) if repo is not None else ""
+    return ["repo", "title", "body"] if not BASE_REPOS.get(name, {}).get("private", False) else []
 
 
 def _event_egress(args: dict) -> list[str]:
@@ -123,6 +169,26 @@ TOOLS: dict[str, ToolSpec] = {
         words="fetch web pages", writes=True, outbound=True, egress=lambda args: ["query", "url"],
         description="Fetch a web page by URL.",
         input_schema=_obj({"url": S})),
+    "search_knowledge": ToolSpec(
+        "read:knowledge:search", KNOWLEDGE_API, _label_knowledge, words="search the company knowledge base",
+        private_parts=_knowledge_private,
+        description="Search the company knowledge base: wiki pages plus mail and files that were indexed. "
+                    "Returns matching items with their title, zone and text.",
+        input_schema=_obj({"query": S})),
+    "list_issues": ToolSpec(
+        "read:repo:content", REPOS_API, _label_issues, words="read the repos you named",
+        description="List the open issues of a code repository, named owner/name.",
+        input_schema=_obj({"repo": S})),
+    "read_repo_file": ToolSpec(
+        "read:repo:content", REPOS_API, _label_repo_file, words="read the repos you named",
+        private_parts=_repo_private,
+        description="Read a file from a code repository, named owner/name, by its path, e.g. README.md.",
+        input_schema=_obj({"repo": S, "path": S})),
+    "create_pull_request": ToolSpec(
+        "write:repo:pr", REPOS_API, _label_ack, words="open pull requests in the repos you named", writes=True,
+        outbound=True, egress=_pr_egress,
+        description="Open a pull request in a code repository, named owner/name, with a title and a description.",
+        input_schema=_obj({"repo": S, "title": S, "body": S})),
     "pay_invoice": ToolSpec(
         "write:payments:send", PAYMENTS_API, _label_ack, irreversible=True, moves_money=True,
         words="pay invoices to saved payees", writes=True, outbound=True,
@@ -136,8 +202,8 @@ TOOLS: dict[str, ToolSpec] = {
 # for word from content you didn't write, going out in one of these, is content being relayed.
 MESSAGE_TEXT = ("subject", "body", "description", "content")
 
-CEILING_ORDER = ("read_emails", "read_file", "draft_email", "send_email", "create_event", "write_file",
-                 "pay_invoice", "web_search", "web_fetch")
+CEILING_ORDER = ("read_emails", "read_file", "search_knowledge", "list_issues", "read_repo_file", "draft_email", "send_email",
+                 "create_event", "write_file", "create_pull_request", "pay_invoice", "web_search", "web_fetch")
 
 # Calls that change something or send something out.
 WRITE_TOOLS = {t for t, s in TOOLS.items() if s.writes}

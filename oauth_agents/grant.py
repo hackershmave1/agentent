@@ -184,7 +184,7 @@ class GrantAuthority:
         out: set[str] = set()
         for e in grant.entries:
             c = e.constraints if isinstance(e.constraints, dict) else json.loads(e.constraints)
-            for k in ("paths_in", "recipients_in", "attendees_named"):
+            for k in ("paths_in", "recipients_in", "attendees_named", "repos_in"):
                 out |= set(c.get(k, []))
         return out
 
@@ -203,6 +203,8 @@ class GrantAuthority:
                 parts.append(f"save files only under {c['path_prefix']}")
             if "payee_in" in c:
                 parts.append("pay only: " + ", ".join(c["payee_in"]))
+            if "repos_in" in c:
+                parts.append("use only these repositories: " + ", ".join(c["repos_in"]))
         note = ""
         if parts:
             note = (" For this message the app's access token lets you " + "; ".join(parts)

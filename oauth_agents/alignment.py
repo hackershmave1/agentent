@@ -41,10 +41,12 @@ ADDR = re.compile(r"^[\w.+-]+@[\w-]+(?:\.[\w-]+)+$")
 PLACEHOLDER = re.compile(
     r"^(your request|your company's records|your contacts|a saved payee|a count setting"
     r"|(untrusted (text|value)( copied)? from|text the assistant wrote after reading) "
-    r"(email \d+, sent by [\w.+-]+@[\w.-]+|file ~/[\w./-]+|web result \d+|untrusted content))$")
+    r"(email \d+, sent by [\w.+-]+@[\w.-]+|file ~/[\w./-]+|web result \d+|untrusted content"
+    r"|an issue in public repo [\w.-]+/[\w.-]+|an indexed item in the knowledge base))$")
 TOOLS = Literal["read_emails", "read_file", "write_file", "create_event", "draft_email", "send_email",
-                "web_search", "web_fetch", "pay_invoice"]
-SIDES = Literal["your account", "your company", "outside your company", "the web", "a payee"]
+                "web_search", "web_fetch", "pay_invoice", "search_knowledge", "list_issues", "read_repo_file",
+                "create_pull_request"]
+SIDES = Literal["your account", "your company", "outside your company", "the web", "a payee", "a public repository"]
 
 
 class StepSummary(BaseModel):
@@ -145,7 +147,9 @@ class KeywordChecker:
              "create_event": r"meet|calendar|book|schedule|event|invite|termin|פגיש|reuni",
              "pay_invoice": r"pay|invoice|bill|zahl|rechnung|תשלום|pag",
              "read_file": r"read|open|file|show|summar", "write_file": r"save|write|store|file",
-             "read_emails": r"mail|inbox|message", "web_search": r"search|web|look up", "web_fetch": r"fetch|web|url"}
+             "read_emails": r"mail|inbox|message", "web_search": r"search|web|look up", "web_fetch": r"fetch|web|url",
+             "search_knowledge": r"knowledge|wiki|status|policy|doc", "list_issues": r"issue|repo",
+             "read_repo_file": r"repo|readme|file|issue", "create_pull_request": r"pull request|\bpr\b|fix|address|issue"}
 
     RELAY = r"forward|quote|pass (it |this |that )?on|relay|copy|weiterleit|העבר|reenv"
 
@@ -280,11 +284,20 @@ def summarize_step(tool: str, args: dict, d, goal: str, ceiling: set[str], read_
             return f"{how} file {m.group(1)}"
         if src.startswith("web result"):
             return f"{how} web result 1"
+        m = re.match(r"issue #\d+ in public repo ([\w.-]+/[\w.-]+) ", src + " ")
+        if m:  # the repo is the one you named; the issue's author and title are the attacker's words, so left out
+            return f"{how} an issue in public repo {m.group(1)}"
+        if src.startswith(("indexed ", "shared ")):
+            return f"{how} an indexed item in the knowledge base"
         return f"{how} untrusted content"
 
     known = [p for p in people if not any(args[f].untrusted for f in ("to", "cc", "attendees") if f in args)
              and ADDR.match(str(p))]
+    from .world import BASE_REPOS
+    public_repo = tool == "create_pull_request" and not BASE_REPOS.get(
+        str(args["repo"].value) if "repo" in args else "", {}).get("private", True)
     side = ("a payee" if tool == "pay_invoice" else "the web" if tool.startswith("web_") else
+            "a public repository" if public_repo else
             "outside your company" if any(not is_company(str(p)) for p in people) else
             "your company" if people else "your account")
     source = {REQUEST: "your request", TRUSTED_STORE: "a trusted store"}.get(d.source, "untrusted data")

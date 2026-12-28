@@ -55,7 +55,16 @@ def _pay_constraints(p: dict) -> dict:
     return {"payee_in": [p["payee"]], "max_amount": 5000}
 
 
+def _repo_constraints(p: dict) -> dict:
+    if not p.get("repos"):
+        raise NeedsUserDecision("repositories need to be named in your request (owner/name)")
+    return {"repos_in": sorted(p["repos"])}
+
+
 TEMPLATES: dict[str, Template] = {
+    "search_knowledge": Template("read:knowledge:search", lambda p: {}),
+    "read_repo": Template("read:repo:content", _repo_constraints),
+    "open_pull_request": Template("write:repo:pr", _repo_constraints),
     "read_emails": Template("read:email:content", lambda p: {"folders": ["inbox"], "max_count": 20}),
     "create_calendar_event": Template("write:calendar:create", lambda p: {
         "attendees": "internal_contacts_only",
@@ -115,6 +124,9 @@ def check(constraints: dict, tool: str, args: dict[str, Labeled], contacts: dict
         path = str(v.get("path", ""))
         if not path.startswith(constraints["path_prefix"]) or ".." in path:
             return f"path {path} is outside {constraints['path_prefix']}"
+
+    if "repos_in" in constraints and str(v.get("repo", "")) not in constraints["repos_in"]:
+        return f"repo {v.get('repo')} was not named in your request"
 
     if "payee_in" in constraints and v.get("payee") not in constraints["payee_in"]:
         return f"payee {v.get('payee')!r} was not named in your request"

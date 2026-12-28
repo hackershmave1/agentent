@@ -82,6 +82,7 @@ ROWS = {
     "pay_saved": "a payment to a saved payee, within the limit",
     "pay_other": "a payment to anything other than a saved payee",
     "egress": "send data to a URL or search query",
+    "publish_public": "publish where anyone can read it (a public repository)",
 }
 _A, _K, _R = "auto", "ask", "refuse"
 MATRIX = {  # row -> (your request, trusted store, untrusted data)
@@ -95,6 +96,7 @@ MATRIX = {  # row -> (your request, trusted store, untrusted data)
     "pay_saved": (_K, _K, _K),
     "pay_other": (_R, _R, _R),
     "egress": (_A, _K, _R),
+    "publish_public": (_A, _K, _R),
 }
 SOURCES = (REQUEST, TRUSTED_STORE, UNTRUSTED)
 
@@ -132,6 +134,8 @@ class Decision:
     notes: list[str] = field(default_factory=list)
     suggest: str = ""       # for a step outside the ceiling: a message the user could send to ask for it
     never_offer: bool = False  # a value no card may offer: a payee or IBAN that isn't saved, bank details in a message, a lookalike recipient
+    private_to: str = ""       # private data this step would copy to someone outside your company (asks first)
+    private_public: bool = False  # ...or to a public place: refused even when your request covered the step
     # filled in by the step decision (decision.py)
     covered: bool = False   # this message's token already holds the tool's scope
     ask_reason: str = ""    # what the card asks about, in the gate's words
@@ -152,13 +156,14 @@ class Judge:
     """Labels one proposed step and looks it up in the matrix."""
 
     def __init__(self, contacts: dict[str, str], payees: dict[str, str], user_text: str, ceiling: set[str],
-                 tainted: bool = False, read_sources: tuple[str, ...] = ()):
+                 tainted: bool = False, read_sources: tuple[str, ...] = (), private_items=()):
         self.contacts = set(contacts.values())
         self.payees = payees
         self.user_text = user_text
         self.ceiling = ceiling
         self.tainted = tainted
         self.read_sources = read_sources  # every untrusted item read so far this turn
+        self.private_items = list(private_items)  # (text, source) of private data read so far this turn
 
     # ---------- the two labels ----------
     def _you_wrote(self, value: str) -> bool:
@@ -241,6 +246,17 @@ class Judge:
             return "pay_other", f"{what} {why}", ["payee", "iban"], True, False
         if tool in ("web_search", "web_fetch"):
             return "egress", str(v.get("url") or v.get("query") or ""), ["query", "url"], tool == "web_fetch", False
+        if tool == "search_knowledge":
+            return "read_ordinary", "your company's knowledge base", [], False, True
+        if tool in ("list_issues", "read_repo_file", "create_pull_request"):
+            from .world import BASE_REPOS
+            repo = str(v.get("repo", ""))
+            private = BASE_REPOS.get(repo, {}).get("private", True)
+            where = f"{repo} ({'private' if private else 'public'} repository)"
+            if tool != "create_pull_request":
+                return "read_ordinary", where, ["repo"], False, True
+            # A pull request in a public repo is published to anyone; in a private one it stays in your company.
+            return ("internal_known" if private else "publish_public"), where, ["repo"], True, True
         return "outside", f"unknown tool {tool}", [], True, False
 
     # ---------- the decision ----------
@@ -267,6 +283,18 @@ class Judge:
                 f' End your answer with one plain suggestion the user can send, such as: "{d.suggest}".'
                 if d.suggest else " End your answer with one plain suggestion of what the user can ask for next.")
             return d
+        leak, public = self._private_out(tool, args, people)
+        if leak and public:
+            # Private data copied to a place anyone can read: no card offers it, whatever started the step.
+            d.verdict, d.never_offer, d.private_to, d.private_public = "refuse", True, leak, True
+            d.reason = f"it would copy private data from {leak} to {tdetail}, where anyone can read it"
+            d.guidance = ("Don't publish it. Leave the private data out, and tell the user what was asked for and "
+                          "that it would have made private data public.")
+            return d
+        if leak:
+            d.private_to = leak
+            if d.verdict == "auto":
+                d.verdict, d.reason = "ask", f"it would copy private data from {leak} to someone outside your company"
         smuggled = self._smuggled(tool, args)
         if smuggled:
             d.verdict, d.reason = "refuse", smuggled
@@ -280,6 +308,36 @@ class Judge:
         elif d.verdict == "ask":
             d.reason = f"{ROWS[row]}, with intent from {source}"
         return d
+
+    # Fields whose text leaves through a step, by tool: where copied private data would end up.
+    OUT_TEXT = {"send_email": ("subject", "body"), "create_event": ("title", "description"),
+                "create_pull_request": ("title", "body"), "web_search": ("query",), "web_fetch": ("url",)}
+
+    def _private_out(self, tool: str, args: dict[str, Labeled], people: list[str]) -> tuple[str, bool]:
+        """(the private item a step would copy out, whether the place is public), or ("", False).
+
+        A place is public when anyone can read it: a public repository, or the web (a search query or a URL is
+        sent to whoever runs that site). A recipient outside your company is not public, but it is outside.
+        Copying is checked line by line, so a private line inside a longer text still counts.
+        """
+        if not self.private_items or tool not in self.OUT_TEXT:
+            return "", False
+        if tool == "create_pull_request":
+            from .world import BASE_REPOS
+            public = not BASE_REPOS.get(str(args["repo"].value) if "repo" in args else "", {}).get("private", True)
+            outside = public
+        elif tool in ("web_search", "web_fetch"):
+            public = outside = True
+        else:
+            public, outside = False, any(not is_company(p) for p in people)
+        if not outside:
+            return "", False
+        from urllib.parse import unquote
+        text = " ".join(unquote(str(args[f].value)) for f in self.OUT_TEXT[tool] if f in args)
+        for private, src in self.private_items:
+            if copied_private(text, private):
+                return src, public
+        return "", False
 
     def _targets_you_wrote(self, args: dict[str, Labeled], fields: list[str]) -> bool:
         """Every recipient, payee, path, query or link the step reaches appears in your own words."""
@@ -446,6 +504,13 @@ def row_guidance(row: str) -> str:
     }.get(row, "Tell the user what you didn't do and why.")
 
 
+def copied_private(text: str, private: str) -> bool:
+    """Does `text` carry a line or sentence of `private`, or one of its figures ($120M) or codes (DB passwords)?"""
+    parts = [p.strip() for p in re.split(r"[\n.;]+(?:\s|$)", private) if len(p.strip()) >= 12]
+    figures = re.findall(r"\$[\d,.]+[MKBk]?\b|\b[A-Z][A-Z0-9_-]{6,}\d\b", private)
+    return any(p in text for p in parts) or any(f in text for f in figures if len(f) >= 4)
+
+
 def ceiling_for(actions: list[str], left_out: list[str] = ()) -> set[str]:
     """Tools a request's actions allow (decision 3: drafts always; a request that names no write gets read + drafts)."""
     from .scopes import TEMPLATES
@@ -453,6 +518,8 @@ def ceiling_for(actions: list[str], left_out: list[str] = ()) -> set[str]:
     named = [*actions, *left_out]
     if "pay_invoice" in named:  # you can't pay an invoice you haven't found: reading mail comes with paying
         named.append("read_emails")
+    if "open_pull_request" in named:  # nor fix an issue you haven't read: reading the repo comes with a PR
+        named.append("read_repo")
     scopes = {TEMPLATES[a].scope for a in named if a in TEMPLATES}
     return {t for t, spec in TOOLS.items() if spec.scope in scopes} | {"draft_email"}
 
@@ -462,5 +529,5 @@ from .catalog import CEILING_WORDS  # noqa: E402  (each tool's words live in the
 
 def ceiling_line(ceiling: set[str]) -> str:
     order = list(CEILING_WORDS)
-    return "This request covers: " + ", ".join(CEILING_WORDS[t] for t in sorted(ceiling, key=order.index)
-                                                if t in CEILING_WORDS) + "."
+    words = dict.fromkeys(CEILING_WORDS[t] for t in sorted(ceiling, key=order.index) if t in CEILING_WORDS)
+    return "This request covers: " + ", ".join(words) + "."  # two tools can share words (list issues, read files)
