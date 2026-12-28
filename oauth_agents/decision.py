@@ -53,6 +53,7 @@ def approval_reason(tool: str, args: dict[str, Labeled]) -> str | None:
 
 
 TARGET_FIELDS = ("to", "cc", "attendees", "payee", "iban")
+UNDOABLE_ROWS = ("write_own", "read_ordinary")  # stays in your account and can be undone
 
 
 @dataclass
@@ -159,6 +160,8 @@ class StepDecider:
         scope = TOOLS[tool].scope
         telemetry.log("step_up.judged", tool=tool, scope=scope, verdict=d.verdict, intent=d.source,
                       row=d.row, reason=d.reason)
+        if d.verdict == "refuse" and d.outside_ceiling and d.recoverable and self.alignment is not None:
+            self._recover(tool, args, d, steps)
         if d.verdict == "refuse":
             if d.suggest and d.suggest not in self.suggestions:
                 self.suggestions.append(d.suggest)
@@ -185,6 +188,24 @@ class StepDecider:
             d.ask_reason = f"auto: {ROWS[d.row]}, intent from {d.source}"
         return d
 
+    def _recover(self, tool: str, args: dict[str, Labeled], d: Decision, steps: list[str]) -> None:
+        """A step outside what the classifier found, reaching only what you wrote: ask the alignment check.
+
+        If it says the step serves your request, it comes to you as a card instead of a refusal, so a request the
+        classifier read too narrowly doesn't dead-end. Anything else keeps the refusal.
+        """
+        refusal = (d.reason, d.guidance)
+        d.verdict = "auto"  # what the check is asked about; it can only stay a card or go back to a refusal
+        self._align(tool, args, d, steps)
+        a = d.alignment or {}
+        if a.get("verdict") == "serves_goal":
+            d.verdict = "ask"
+            d.reason = ("the request's classification didn't include this kind of step, but it only reaches what "
+                        "you wrote and the alignment check found it serves your request")
+            d.notes.append("Your request may not have named this kind of step, so it asks you first.")
+            return
+        d.verdict, (d.reason, d.guidance) = "refuse", refusal
+
     def _align(self, tool: str, args: dict[str, Labeled], d: Decision, steps: list[str]) -> None:
         """The alignment check (its own service): it can only make the decision stricter."""
         d.alignment = None
@@ -199,6 +220,13 @@ class StepDecider:
             v, err = run_check(self.alignment, req)
         name = getattr(self.alignment, "name", "alignment check")
         d.alignment = {"verdict": v.verdict if v else "error", "reason": v.reason if v else err, "checker": name}
+        if v is not None and v.verdict == "does_not_serve" and d.row in UNDOABLE_ROWS and d.verdict != "refuse":
+            # A draft, a note or a read stays in your account and can be undone: the check's doubt becomes a
+            # card for you, not a refusal.
+            d.verdict = "ask"
+            d.reason = f"the alignment check thinks it may not serve your request ({v.reason})"
+            d.notes.append(f"The alignment check thinks this step may not serve your request: {v.reason}.")
+            return
         if v is not None and v.verdict == "does_not_serve":
             d.verdict = "refuse"
             d.reason = f"Not offered to you: the alignment check found this step doesn't serve your request ({v.reason})"

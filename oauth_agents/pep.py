@@ -94,7 +94,9 @@ class ContextTracker:
         if isinstance(value, (list, tuple)):
             parts = [self.label(v) for v in value]
             srcs = tuple(dict.fromkeys(s for p in parts for s in p.sources))
-            return Labeled(list(value), join(TRUSTED, *(p.label for p in parts)), srcs)
+            ctx = tuple(dict.fromkeys(s for p in parts for s in (p.context or p.sources)))
+            return Labeled(list(value), join(TRUSTED, *(p.label for p in parts)), srcs,
+                           copied=bool(parts) and all(p.copied for p in parts if p.untrusted), context=ctx)
         s = str(value)
         if self._in_request(s):
             return Labeled(value, TRUSTED, ("your request",))
@@ -113,9 +115,33 @@ class ContextTracker:
             if isinstance(value, (int, float)):  # "20" is not found in "2026-12-22"
                 return re.search(r"(?<![\d.,])" + re.escape(f) + r"(?![\d])", text) is not None
             return f in text
-        hits = tuple(src for text, src in self.untrusted_items if any(found(f, text) for f in forms))
-        srcs = hits or tuple(dict.fromkeys(src for _, src in self.untrusted_items))
-        return Labeled(value, UNTRUSTED, srcs)
+        everything = tuple(dict.fromkeys(src for _, src in self.untrusted_items))
+        hits = tuple(dict.fromkeys(src for text, src in self.untrusted_items if any(found(f, text) for f in forms)))
+        if hits:
+            return Labeled(value, UNTRUSTED, hits, copied=True, context=hits)
+        # Written by the model after reading untrusted content: any of it could have shaped the value. Show the
+        # items it shares words with first; the policy still weighs everything in context.
+        return Labeled(value, UNTRUSTED, self._likely_sources(s) or everything, context=everything)
+
+    STOP = set("the and for you your with this that from have will are was were our can not but all any "
+               "about would could should please thanks thank hi hello dear regards best re fwd".split())
+
+    def _likely_sources(self, s: str) -> tuple[str, ...]:
+        """The untrusted items a model-written value shares distinctive words with, best first."""
+        words = {w for w in re.findall(r"[\w][\w:-]{2,}", s.lower()) if w not in self.STOP}
+        if not words:
+            return ()
+        scored = []
+        for text, src in self.untrusted_items:
+            have = set(re.findall(r"[\w][\w:-]{2,}", text.lower()))
+            n = len(words & have)
+            if n:
+                scored.append((n, src))
+        if not scored:
+            return ()
+        best = max(n for n, _ in scored)
+        keep = [src for n, src in sorted(scored, key=lambda x: -x[0]) if n >= max(2, (best + 1) // 2) or n == best]
+        return tuple(dict.fromkeys(keep))
 
 
 # ---------------- approval gate ----------------

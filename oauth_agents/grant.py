@@ -210,6 +210,9 @@ class GrantAuthority:
         if grant.left_out:
             note += (" The app couldn't grant these parts of the request up front: "
                      + "; ".join(f"{a} ({why})" for a, why in grant.left_out) + ".")
+        note += (" Each message gets its own token and its own checks: a call refused or declined in an earlier "
+                 "message may be allowed now, so when this message asks for a step, make the call again instead of "
+                 "going by what happened before.")
         if step_up:
             note += (" If a step needs a tool this token doesn't cover, call it with the exact arguments you'd use: "
                      "the app shows the user that one call and asks them to grant it once. If they say yes it runs; "

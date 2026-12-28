@@ -62,7 +62,9 @@ class TheCheckSeesNoContent(unittest.TestCase):
         req = checker.seen[0]
         dumped = req.model_dump_json()
         self.assertEqual(req.goal, REPLY)
-        self.assertRegex(req.step.values["subject"], r"^untrusted text from email \d+, sent by dana@acme\.example$")
+        # "Re: Design review" isn't word for word in Dana's mail: the assistant wrote it after reading that mail.
+        self.assertRegex(req.step.values["subject"],
+                         r"^text the assistant wrote after reading email \d+, sent by dana@acme\.example$")
         for text in ("Design review", "Yes, that works", "room"):
             self.assertNotIn(text, dumped)
 
@@ -82,13 +84,20 @@ class ItCanOnlyMakeThingsStricter(unittest.TestCase):
     def setUp(self):
         os.environ.setdefault("AGENTENT_LOG_DIR", "off")
 
-    def test_does_not_serve_refuses_with_guidance(self):
-        ev, s = turn(REPLY, REPLY_RUN([("draft_email", DRAFT)]), checker=Fixed("does_not_serve"))
+    def test_does_not_serve_refuses_a_send_with_guidance(self):
+        ev, s = turn(REPLY, REPLY_RUN([("send_email", {**DRAFT, "cc": []})]), checker=Fixed("does_not_serve"))
         d = [e for e in ev if e["type"] == "decision"][-1]
         self.assertEqual((d["ok"], d["kind"]), (False, "insufficient_scope"))
         self.assertIn("alignment check", d["reason"])
         self.assertIn("List it instead.", d["guidance"])
-        self.assertEqual(s.world.drafts, [])
+        self.assertEqual(s.world.outbox, [])
+
+    def test_does_not_serve_on_a_draft_asks_you_instead(self):
+        # A draft stays in your mailbox and can be deleted: the check's doubt comes to you as a card.
+        ev, s = turn(REPLY, REPLY_RUN([("draft_email", DRAFT)]), checker=Fixed("does_not_serve"))
+        ask = next(e for e in ev if e["type"] == "approval")
+        self.assertIn("may not serve your request", " ".join(ask["card"]["lines"]))
+        self.assertEqual(s.world.drafts, [])  # the test's person declines
 
     def test_unclear_or_no_answer_turns_a_step_that_would_run_into_a_card(self):
         for checker, words in ((Fixed("unclear"), "wasn't sure"), (Fixed(boom=True), "didn't answer")):

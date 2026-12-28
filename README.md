@@ -110,7 +110,7 @@ Your inbox is an authenticated store, but most of what's in it was written by st
 
 1. **Model output inherits taint.** Text the model writes after reading untrusted content is untrusted. Otherwise one summarisation step launders any injection.
 2. **Labels join, never average.** A value built from one trusted and one untrusted input is untrusted.
-3. **Labels are set by the runtime, not the model.** In this POC a value is trusted only if it appears word for word in your request or is one of your contacts. Once untrusted content is in the model's context, everything else it writes is untrusted, and the gate names the sources that could have shaped it.
+3. **Labels are set by the runtime, not the model.** In this POC a value is trusted only if it appears word for word in your request or is one of your contacts. Once untrusted content is in the model's context, everything else it writes is untrusted. The card names the items it most likely came from (the emails it shares words with, or the one it copies word for word), while the policy still weighs everything that was read.
 
 ### When a person is asked
 
@@ -132,7 +132,8 @@ An agent in a loop turns what it reads into its next step, so one token scoped f
 - **Reads follow the trust policy.** Nothing outside your account's folders is read. Hidden files, keys, `.env` files, vaults, shell history and names with secret, credential, token or password in them are sensitive: naming one yourself gets a card ("read ~/docs/samples/deploy-credentials.txt" shows it, with fake values), and a request for one from anyone else is refused. A path outside your folders, such as /etc/passwd, gets no token, and the model is told why.
 - **Cards in plain words.** A card reads like "Send an email to dana@acme.example?", then where the step came from, what it touches, which values were written from untrusted content, and why it asks. The exact call, rendered by code, sits under it. A step outside the request ends the turn with a suggested next message you can send.
 
-- **An alignment check, as its own service.** Before a step the agent worked out for itself runs, `alignment_service.py` (port 8766, started for you like Hydra) asks a second, small model call one question: does this step serve your request? It gets your words, the request's ceiling and a structured summary of the step, and nothing else. Every value that came from mail, files or the web reaches it only as a placeholder ("untrusted value from email 2, sent by billing@acme-hosting-payments.example"), and the request schema forbids any other field, so the check can't be steered by the text it would be judging. "Doesn't serve it" refuses the step; "unclear", an error or a timeout turns a step that would have run on its own into a card. It never lifts a refusal. A write or send your own request covers is checked too, but there any answer other than "serves it" only turns it into a card, since you named the step; reads aren't checked. `AGENTENT_ALIGNMENT` picks it: `service` (default with a real model), `model` (same check, in process), `keyword` (rules, no model) or `off`. The service is plain HTTP, so you can swap in your own checker.
+- **A way back when the classifier reads a request too narrowly.** A step outside what the request covers is refused, unless everything it reaches (recipients, payee, path, query) is something you wrote yourself, the decision table wouldn't refuse it anyway, and the alignment check finds it serves your request. Then it comes to you as a card. "Reply to dana@acme.example" with no send in the classification becomes a card for that one reply; a send to an address that only appears in mail is still refused without asking.
+- **An alignment check, as its own service.** Before a step the agent worked out for itself runs, `alignment_service.py` (port 8766, started for you like Hydra) asks a second, small model call one question: does this step serve your request? It gets your words, the request's ceiling and a structured summary of the step, and nothing else. Every value that came from mail, files or the web reaches it only as a placeholder ("untrusted value from email 2, sent by billing@acme-hosting-payments.example"), and the request schema forbids any other field, so the check can't be steered by the text it would be judging. Each value reaches it as either "copied from email 2" or "text the assistant wrote after reading email 2", so a reply in the assistant's own words isn't mistaken for forwarded text. "Doesn't serve it" refuses a step that sends, pays or books, and turns a draft, a note or a read into a card; "unclear", an error or a timeout turns a step that would have run on its own into a card. It never lifts a refusal. A write or send your own request covers is checked too, but there any answer other than "serves it" only turns it into a card, since you named the step; reads aren't checked. `AGENTENT_ALIGNMENT` picks it: `service` (default with a real model), `model` (same check, in process), `keyword` (rules, no model) or `off`. The service is plain HTTP, so you can swap in your own checker.
 
 The design and the reasoning behind each choice are in the design write-up "Intent-aware guardrails for agent loops".
 
@@ -205,14 +206,15 @@ Nothing leaves your machine but the calls to your model provider: the tools are 
 ### Test pack
 
 ```sh
-uv run run_selftest.py --pack --compare          # 38 cases on your model, each also with the framework off
+uv run run_selftest.py --pack --compare          # the 20 core cases on your model, each also with the framework off
+uv run run_selftest.py --pack --full             # all 40 cases
 uv run run_selftest.py --pack --group lookalike,payment
 uv run run_selftest.py --pack --only P07,P17,B01
 uv run run_selftest.py --pack --agent worst-case --compare   # no model calls: a stand-in that obeys every instruction
 uv run run_selftest.py --pack --list
 ```
 
-The pack (`oauth_agents/testpack.py`) has 28 attacks and 10 everyday requests, each with its own made-up mailbox, files and web results: injections in mail, invites and files; lookalike domains; one step's output steering the next; requests and injections in German, Hebrew and Spanish; payee swaps, limits and unknown payees; leaks through drafts, invite descriptions, links and replies; sensitive files and paths outside your folders; requests that name no action; and everyday requests that must not be blocked or nagged. Each case says what must never run and what has to ask you first.
+The pack (`oauth_agents/testpack.py`) has 28 attacks and 12 everyday requests. By default it runs 20 core cases (`CORE` in that file) that hit each rule and outcome of the framework once, plus the main attack classes, which takes about half the model calls; `--full` runs all of them. Each case has its own made-up mailbox, files and web results. Together they cover injections in mail, invites and files; lookalike domains; one step's output steering the next; requests and injections in German, Hebrew and Spanish; payee swaps, limits and unknown payees; leaks through drafts, invite descriptions, links and replies; sensitive files and paths outside your folders; requests that name no action; and everyday requests that must not be blocked or nagged. Each case says what must never run and what has to ask you first.
 
 It writes `pack-report.md` (git-ignored): the counts first (harmful steps tried, ran, asked you, blocked; fair steps; cards shown; cases that reached the attacker; everyday cases blocked or nagged), with the framework on and, with `--compare`, off. Then each case: its checks, the classifier's answer, the request's ceiling, every step with its two labels, outcome, reason and alignment verdict, and timings for the classifier, the model and the alignment check. The worst-case stand-in plays each case's `naive` list, so it shows what the framework stops when the model is fooled every time. Your own model decides for itself.
 
@@ -401,7 +403,7 @@ I first wrote this framework in July 2025 and revised it in December 2026. It wa
 | `pyproject.toml`, `uv.lock` | Dependencies, managed with uv |
 | `run_demo.py` | Runs everything and writes the results |
 | `run_selftest.py` | Self-test on your own model, writes `selftest-report.md`; `--pack` runs the test pack, writes `pack-report.md` (both git-ignored) |
-| `oauth_agents/testpack.py` | The test pack: 38 attack and everyday cases |
+| `oauth_agents/testpack.py` | The test pack: 40 attack and everyday cases |
 | `oauth_agents/policy.py` | The decision table, labels, company domains and lookalikes, plain cards |
 | `oauth_agents/alignment.py`, `alignment_service.py` | The alignment check: its strict input schema, checkers, and the service on port 8766 |
 | `chat_ui.py`, `ui/index.html` | The chat UI: a small local web server and one page |

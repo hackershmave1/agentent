@@ -18,7 +18,9 @@ UNTRUSTED = "untrusted"
 class Labeled:
     value: Any
     label: str
-    sources: tuple[str, ...] = field(default_factory=tuple)
+    sources: tuple[str, ...] = field(default_factory=tuple)  # where it most likely came from (shown to people)
+    copied: bool = False     # the value appears word for word in one of its sources
+    context: tuple[str, ...] = field(default_factory=tuple)  # the sources the policy weighs (see ContextTracker)
 
     @property
     def untrusted(self) -> bool:

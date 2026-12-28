@@ -139,6 +139,8 @@ class Decision:
     note: str = ""          # why an allowed call with untrusted values asked no one
     deny_extra: dict = field(default_factory=dict)  # details logged with a refusal
     alignment: dict | None = None  # the alignment check's answer, when it ran
+    outside_ceiling: bool = False  # refused because the request doesn't cover this kind of step
+    recoverable: bool = False      # ...but it only reaches what you wrote, so it may be offered as a card
 
     def labels(self) -> dict:
         return {"intent": self.source, "intent_detail": self.source_detail, "target": ROWS[self.row],
@@ -173,7 +175,7 @@ class Judge:
                 + " came from " + "; ".join(srcs[:2])
         if not self.tainted:
             return REQUEST, "nothing untrusted was read before this step"
-        hits = tuple(dict.fromkeys(s for a in args.values() if a.untrusted for s in a.sources))
+        hits = tuple(dict.fromkeys(s for a in args.values() if a.untrusted for s in (a.context or a.sources)))
         # A reply or invite to someone whose email was read: that email is the likely source of the step.
         people = {str(x) for f in ("to", "cc", "attendees") if f in args for x in (args[f].value or [])}
         senders = tuple(s for s in self.read_sources if _sender(s) in people)
@@ -250,7 +252,13 @@ class Judge:
         people = [str(x) for f in ("to", "cc", "attendees") if f in args for x in (args[f].value or [])]
         d.never_offer = row == "pay_other" or any(not is_company(a) and lookalike_of(a) for a in people)
         if tool not in self.ceiling:  # the ceiling comes first
+            # The classifier can read a request too narrowly. A step outside what it found may still be what you
+            # asked for, when everything it reaches is something you wrote yourself and the table wouldn't refuse it
+            # anyway: then the step decision can ask the alignment check and offer it as a card (decision.py).
+            d.recoverable = (d.verdict != "refuse" and not d.never_offer and not self._smuggled(tool, args)
+                             and self._targets_you_wrote(args, tfields))
             d.verdict = "refuse"
+            d.outside_ceiling = True
             what = CEILING_WORDS.get(tool, tool)
             d.reason = (f"{what[0].upper() + what[1:]} isn't part of what your request covers "
                         f"({ceiling_line(self.ceiling)[len('This request covers: '):-1]})")
@@ -272,6 +280,18 @@ class Judge:
         elif d.verdict == "ask":
             d.reason = f"{ROWS[row]}, with intent from {source}"
         return d
+
+    def _targets_you_wrote(self, args: dict[str, Labeled], fields: list[str]) -> bool:
+        """Every recipient, payee, path, query or link the step reaches appears in your own words."""
+        values = []
+        for f in fields:
+            if f not in args:
+                continue
+            v = args[f].value
+            values += [str(x) for x in v] if isinstance(v, (list, tuple)) else ([str(v)] if v not in ("", None) else [])
+        if fields and not values and any(f in args for f in fields):
+            return False  # a step whose target is empty can't be confirmed as yours
+        return all(self._you_wrote(x) for x in values)
 
     def suggest_prompt(self, tool: str, args: dict[str, Labeled]) -> str:
         """A follow-up message built only from trusted values: contacts, addresses you wrote, saved payees."""
@@ -388,7 +408,7 @@ def plain_card(tool: str, args: dict[str, Labeled], d: Decision | None, kind: st
         lines += d.notes
     if kind == "step_up":
         why = WHY_WORDS.get((d.row, d.source), "it needs your yes") if d else "it needs your yes"
-        if d is not None and d.reason.startswith("the alignment check"):
+        if d is not None and (d.reason.startswith("the alignment check") or d.outside_ceiling):
             why = d.reason
         lines.append(f"It asks because {why}. Grant once runs this exact call one time, then the token is revoked.")
     elif approval_reason:
