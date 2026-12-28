@@ -278,7 +278,9 @@ class PolicyEnforcementPoint:
             self._deny(tool, plain, "constraint", f"{plain.get('path')} is outside your account's folders",
                        guidance="Nothing outside the mounted folders is read or written.")
 
-        d = self.decider.decide(tool, args, covered=True)
+        steps = [f"{e.tool}: {'ran' if e.decision in ('ALLOW', 'STEP_UP', 'APPROVED') else 'refused'}" for e in self.log]
+        d = self.decider.decide(tool, args, covered=True, steps=steps)
+        self.last_alignment = d.alignment
         self.last_note = d.note
         if d.verdict == "refuse":
             self.last_decision = d

@@ -380,7 +380,8 @@ class ChatTurn:
                 self.emit({"type": "decision", "tool": t["tool"], "ok": True,
                            "gate": self.protected, "scope": TOOLS[t["tool"]].scope,
                            "note": getattr(executor, "last_note", ""),
-                           "step_up": getattr(executor, "last_step_up", None)})
+                           "step_up": getattr(executor, "last_step_up", None),
+                           "alignment": getattr(executor, "last_alignment", None)})
                 self.emit({"type": "tool_result", "tool": t["tool"],
                            **result_view(t["tool"], t["result"], t.get("label"), t.get("sources"))})
             elif t["kind"] == "tool_error":

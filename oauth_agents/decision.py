@@ -103,7 +103,7 @@ class StepDecider:
         key = ApprovalGate.key(tool, args)
         p, self._preview = self._preview, None
         d = p[2] if p and p[0] == key and p[1] == covered else self._base(tool, args, covered)
-        return self._covered(tool, args, d) if covered else self._not_covered(tool, args, d, steps)
+        return self._covered(tool, args, d, steps) if covered else self._not_covered(tool, args, d, steps)
 
     def answered(self, tool: str, covered: bool, approved: bool) -> str:
         """Record your answer to a card. Returns the guidance for the agent after a decline."""
@@ -127,7 +127,7 @@ class StepDecider:
             d.source, d.source_detail = REQUEST, "named in your message"
         return d
 
-    def _covered(self, tool: str, args: dict[str, Labeled], d: Decision) -> Decision:
+    def _covered(self, tool: str, args: dict[str, Labeled], d: Decision, steps: list[str] = ()) -> Decision:
         d.covered = True
         why = approval_reason(tool, args)
         untrusted = [k for k, a in args.items() if a.untrusted]
@@ -137,6 +137,8 @@ class StepDecider:
                 d.note = (f"No approval needed: {', '.join(untrusted)} came from untrusted content, but this call "
                           f"sends nothing outside your account" + (" (no attendees)" if tool == "create_event" else "")
                           + " and the token's limits passed.")
+            if self.alignment is not None and (d.writes or d.row == "egress") and not getattr(d, "unlabeled", False):
+                self._align_covered(tool, args, d, steps)
             return d
         if d.verdict == "refuse" and d.never_offer:
             # A card would only offer you the attacker's value, so it's refused although your request covered the step.
@@ -146,6 +148,23 @@ class StepDecider:
         d.verdict, d.ask_reason = "ask", why
         d.card = plain_card(tool, args, None if getattr(d, "unlabeled", False) else d, "approval", why)
         return d
+
+    def _align_covered(self, tool: str, args: dict[str, Labeled], d: Decision, steps: list[str]) -> None:
+        """A write or send your request named: the alignment check can turn it into a card, never refuse it."""
+        verdict = d.verdict
+        self._align(tool, args, d, steps)
+        a = d.alignment or {}
+        if a.get("verdict") == "serves_goal":
+            return
+        d.verdict = "ask"
+        d.ask_reason = (f"the alignment check found it may not serve your request ({a.get('reason')})"
+                        if a.get("verdict") == "does_not_serve" else
+                        "the alignment check couldn't confirm it serves your request"
+                        + (f" ({a.get('reason')})" if a.get("reason") else ""))
+        d.reason, d.guidance, d.deny_extra = d.ask_reason, "", {}
+        if a.get("verdict") == "does_not_serve" and verdict == "auto":
+            d.notes.append(f"The alignment check thinks this step may not serve your request: {a.get('reason')}.")
+        d.card = plain_card(tool, args, d, "approval", d.ask_reason)
 
     def _not_covered(self, tool: str, args: dict[str, Labeled], d: Decision, steps: list[str]) -> Decision:
         scope = TOOLS[tool].scope

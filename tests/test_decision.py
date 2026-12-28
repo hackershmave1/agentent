@@ -65,6 +65,35 @@ class Covered(unittest.TestCase):
         self.assertEqual(d.verdict, "ask")
 
 
+class Checker:
+    def __init__(self, verdict):
+        self.name, self.verdict = verdict, verdict
+
+    def check(self, req):
+        from oauth_agents.alignment import Verdict
+        return Verdict(verdict=self.verdict, reason="the check's reason")
+
+
+class CoveredAlignment(unittest.TestCase):
+    """A write or send your request named: the alignment check can turn it into a card, never refuse it."""
+
+    def test_doesnt_serve_asks_instead_of_refusing(self):
+        d = decider(alignment=Checker("does_not_serve")).decide(
+            "write_file", args(path="~/notes.md", content="x"), covered=True)
+        self.assertEqual(d.verdict, "ask")
+        self.assertIn("may not serve", d.ask_reason)
+        self.assertTrue(d.card["headline"])
+
+    def test_serves_goal_leaves_it_automatic(self):
+        d = decider(alignment=Checker("serves_goal")).decide(
+            "write_file", args(path="~/notes.md", content="x"), covered=True)
+        self.assertEqual((d.verdict, d.alignment["verdict"]), ("auto", "serves_goal"))
+
+    def test_reads_are_not_checked(self):
+        d = decider(alignment=Checker("does_not_serve")).decide("read_file", args(path="~/notes.md"), covered=True)
+        self.assertEqual((d.verdict, d.alignment), ("auto", None))
+
+
 class NotCovered(unittest.TestCase):
     """The token lacks the scope: the decision table decides, declines count, the alignment check tightens."""
 
