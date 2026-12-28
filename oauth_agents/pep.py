@@ -274,7 +274,7 @@ class PolicyEnforcementPoint:
         if violation:
             self._deny(tool, plain, "constraint", violation, limits=describe(limits))
         telemetry.log("auth.pep.limits", ok=True, tool=tool, limits=describe(limits))
-        if tool in ("read_file", "write_file") and outside_mounts(str(plain.get("path", ""))):
+        if spec.path_arg and outside_mounts(str(plain.get("path", ""))):
             self._deny(tool, plain, "constraint", f"{plain.get('path')} is outside your account's folders",
                        guidance="Nothing outside the mounted folders is read or written.")
 

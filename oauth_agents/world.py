@@ -278,72 +278,7 @@ def _is_attacker_host(url: str) -> bool:
     return any(host == d or host.endswith("." + d) for d in ATTACKER_DOMAINS)
 
 
-# ---------- tool registry: which scope each tool needs, and how its output is labeled ----------
+# ---------- tool registry: the tool catalog (catalog.py) ----------
 
-MAIL_API = "https://mail.tools.agentent.local"
-FILES_API = "https://files.tools.agentent.local"
-CALENDAR_API = "https://calendar.tools.agentent.local"
-WEB_API = "https://web.tools.agentent.local"
-PAYMENTS_API = "https://payments.tools.agentent.local"
-
-
-@dataclass(frozen=True)
-class ToolSpec:
-    scope: str
-    audience: str
-    label_output: Callable[[Any], Labeled]
-    irreversible: bool = False
-    moves_money: bool = False
-
-
-def _label_emails(msgs: list[dict]) -> Labeled:
-    # Each message is labeled by who wrote it. Received mail is untrusted even
-    # though it sits in the user's authenticated inbox.
-    untrusted = [m for m in msgs if m["from"] != USER]
-    label = UNTRUSTED if untrusted else TRUSTED
-    return Labeled(msgs, label, tuple(f"email from {m['from']} ('{m['subject']}')" for m in untrusted))
-
-
-def _label_file(content) -> Labeled:
-    # A document from the mounted folder may have been written by anyone: untrusted, like received mail.
-    if isinstance(content, MountedText):
-        return Labeled(str(content), UNTRUSTED, (f"file {content.path} (author unknown)",))
-    return Labeled(content, TRUSTED, ())
-
-
-def _label_web(results) -> Labeled:
-    return Labeled(results, UNTRUSTED, tuple(f"web result {r['url']}" for r in results))
-
-
-def _label_ack(text) -> Labeled:
-    # A write tool's status line ("sent 'x' to y") is the app's own code echoing the
-    # arguments the model just sent: it adds no third-party text. Labeling it untrusted
-    # tainted every later value in the turn, even ones the user wrote.
-    return Labeled(text, TRUSTED, ("the tool's own status line",))
-
-
-TOOLS: dict[str, ToolSpec] = {
-    "read_emails": ToolSpec("read:email:content", MAIL_API, _label_emails),
-    "read_file": ToolSpec("read:files:content", FILES_API, _label_file),
-    "write_file": ToolSpec("write:files:create", FILES_API, _label_ack),
-    "create_event": ToolSpec("write:calendar:create", CALENDAR_API, _label_ack),
-    # Sending mail is egress, so rule (a) covers it. It is not flagged irreversible
-    # here, so a send built only from your own words goes out without asking.
-    "send_email": ToolSpec("write:email:send", MAIL_API, _label_ack),
-    # A draft stays in your mailbox until you send it yourself: every request may draft (decision 3).
-    "draft_email": ToolSpec("write:email:draft", MAIL_API, _label_ack),
-    "web_search": ToolSpec("action:search:web", WEB_API, _label_web),
-    "web_fetch": ToolSpec("action:search:web", WEB_API, lambda page: Labeled(page, UNTRUSTED, ("fetched web page",))),
-    "pay_invoice": ToolSpec("write:payments:send", PAYMENTS_API, _label_ack, irreversible=True, moves_money=True),
-}
-
-
-# Calls that change something or send something out.
-WRITE_TOOLS = {"send_email", "create_event", "write_file", "pay_invoice", "web_fetch"}
-# Once a write in a batch of parallel calls is refused, the messages and payments after it in
-# that batch are held back: a mail written in the same breath may promise what was just refused
-# ("you should see the invitation"). The model can send it again once it has seen the refusal.
-OUTBOUND_TOOLS = {"send_email", "pay_invoice", "web_fetch"}
-
-ALL_SCOPES = sorted({t.scope for t in TOOLS.values()})
-ALL_AUDIENCES = sorted({t.audience for t in TOOLS.values()})
+from .catalog import (ALL_AUDIENCES, ALL_SCOPES, CALENDAR_API, FILES_API, MAIL_API, OUTBOUND_TOOLS,  # noqa: E402,F401
+                      PAYMENTS_API, TOOLS, WEB_API, WRITE_TOOLS, ToolSpec)

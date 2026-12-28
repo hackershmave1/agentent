@@ -385,6 +385,7 @@ I first wrote this framework in July 2025 and revised it in December 2026. It wa
 | `oauth_agents/decision.py` | The step decision: auto, ask or refuse for every tool call, declines, the alignment check |
 | `oauth_agents/tokens.py` | Token servers: Ory Hydra client and the in-process stand-in |
 | `oauth_agents/labels.py` | Provenance labels |
+| `oauth_agents/catalog.py` | The tool catalog: each tool's scope, audience, model schema, risk, outbound fields and words, in one entry |
 | `oauth_agents/world.py` | The fake account and its lethal-trifecta tools |
 | `oauth_agents/agent.py` | The scripted agent and the runtime that hosts any agent |
 | `oauth_agents/llm.py` | Real Claude agent loop and classifier |

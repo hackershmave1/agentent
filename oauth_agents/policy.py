@@ -437,10 +437,7 @@ def ceiling_for(actions: list[str], left_out: list[str] = ()) -> set[str]:
     return {t for t, spec in TOOLS.items() if spec.scope in scopes} | {"draft_email"}
 
 
-CEILING_WORDS = {"read_emails": "read mail", "read_file": "read the files you named", "draft_email": "draft replies",
-                 "send_email": "send mail", "create_event": "add calendar events", "write_file": "save files",
-                 "pay_invoice": "pay invoices to saved payees", "web_search": "search the web",
-                 "web_fetch": "fetch web pages"}
+from .catalog import CEILING_WORDS  # noqa: E402  (each tool's words live in the tool catalog)
 
 
 def ceiling_line(ceiling: set[str]) -> str:

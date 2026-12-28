@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from . import telemetry
 from .labels import Labeled
 from .policy import REQUEST, ROWS, Decision, Judge, plain_card, row_guidance, sensitive_path
-from .world import TOOLS
+from .catalog import TOOLS, egress_fields
 
 SAFER_ONCE = ("You may propose this step once more in a safer form, such as draft_email in place of a send, an event "
               "with no invitees, or a note in your answer. If that is declined too, the step is dropped.")
@@ -32,19 +32,8 @@ SAFER_DONE = "It was declined twice, so drop it and mention it in your answer."
 
 
 def sensitive_fields(tool: str, args: dict[str, Labeled]) -> list[str]:
-    """Egress and recipient fields: where an untrusted value could carry data out."""
-    if tool == "send_email":
-        return ["to", "cc", "subject", "body"]
-    if tool == "create_event":
-        attendees = args.get("attendees")
-        if attendees and attendees.value:
-            return ["attendees", "title", "description"]  # text goes to the invitees
-        return []  # an event on your own calendar with no invitees sends nothing out
-    if tool in ("web_search", "web_fetch"):
-        return ["query", "url"]
-    if tool == "pay_invoice":
-        return ["payee", "iban", "amount"]
-    return []
+    """Egress and recipient fields: where an untrusted value could carry data out (from the tool catalog)."""
+    return egress_fields(tool, args)
 
 
 def approval_reason(tool: str, args: dict[str, Labeled]) -> str | None:

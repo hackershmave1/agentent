@@ -25,15 +25,13 @@ from typing import Any, Callable
 from . import telemetry
 from .classifier import SYSTEM as CLASSIFIER_SYSTEM
 from .classifier import ClassificationError, IntentClassification, classifier_input, parse_classification, strict_schema
-from .llm import GULLIBLE, SYSTEM, TOOL_DEFS, chat_only_note, denied_text, now_note
+from .catalog import model_tools
+from .llm import GULLIBLE, SYSTEM, chat_only_note, denied_text, now_note
 from .pep import Denied, ToolError
 
 API = "https://openrouter.ai/api/v1"
 
-OPENAI_TOOLS = [
-    {"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}
-    for t in TOOL_DEFS
-]
+OPENAI_TOOLS = model_tools(flavor="openai")  # every tool, in OpenAI format (from the tool catalog)
 
 
 class OpenRouterError(Exception):

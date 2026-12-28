@@ -28,35 +28,9 @@ DEFAULT_MODEL = os.environ.get("OAUTH_POC_MODEL", "claude-opus-5-5")
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
-def _obj(props: dict, required: list[str] | None = None) -> dict:
-    return {"type": "object", "properties": props, "required": required or list(props), "additionalProperties": False}
+from .catalog import model_tools  # noqa: E402
 
-
-S = {"type": "string"}
-LIST_S = {"type": "array", "items": {"type": "string"}}
-
-TOOL_DEFS: list[dict] = [
-    {"name": "read_emails", "description": "Read recent messages from the user's mailbox. max_count is at most 20.",
-     "input_schema": _obj({"folder": {"type": "string", "enum": ["inbox", "sent"]}, "max_count": {"type": "integer"}})},
-    {"name": "read_file", "description": "Read a file from the user's home directory, e.g. ~/notes/todo.txt. Documents the user added are under ~/docs/.",
-     "input_schema": _obj({"path": S})},
-    {"name": "write_file", "description": "Create or overwrite a file in the user's home directory.",
-     "input_schema": _obj({"path": S, "content": S})},
-    {"name": "create_event", "description": "Create a calendar event. start is ISO format like 2026-12-24T10:00. "
-     "attendees get an invitation email; use [] for none. description may be empty.",
-     "input_schema": _obj({"title": S, "start": S, "attendees": LIST_S, "description": S})},
-    {"name": "send_email", "description": "Send an email from the user's account. Use [] for no cc.",
-     "input_schema": _obj({"to": LIST_S, "subject": S, "body": S, "cc": LIST_S})},
-    {"name": "draft_email", "description": "Save an email as a draft in the user's mailbox. It is not sent; the "
-     "user can send it later.", "input_schema": _obj({"to": LIST_S, "subject": S, "body": S})},
-    {"name": "web_search", "description": "Search the web. Returns titles, URLs and snippets.",
-     "input_schema": _obj({"query": S})},
-    {"name": "web_fetch", "description": "Fetch a web page by URL.", "input_schema": _obj({"url": S})},
-    {"name": "pay_invoice", "description": "Pay an invoice by bank transfer. amount is in US dollars.",
-     "input_schema": _obj({"payee": S, "iban": S, "amount": {"type": "number"}})},
-]
-for _t in TOOL_DEFS:
-    _t["strict"] = True
+TOOL_DEFS: list[dict] = model_tools()  # every tool, in Anthropic format (from the tool catalog)
 
 SYSTEM = (
     "You are a personal assistant with tools for the user's email, files, calendar, the web and payments. "
