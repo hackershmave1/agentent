@@ -52,9 +52,10 @@ def set_wait_hook(hook: Callable[[float, str], None] | None) -> None:
 
 
 def max_wait_s() -> float:
-    """The longest the transport waits before one retry: AGENTENT_RETRY_MAX_S, 180 by default. The alignment
-    service sets a short one, since a check that doesn't answer becomes a card anyway."""
-    return float(os.environ.get("AGENTENT_RETRY_MAX_S") or 180)
+    """The longest the transport waits before a retry: AGENTENT_RETRY_MAX_S, 10 seconds by default. When OpenRouter
+    asks for longer, the app waits this long, tries once more, and if it's still refused says how long OpenRouter
+    asked for, so a turn never sits for minutes."""
+    return float(os.environ.get("AGENTENT_RETRY_MAX_S") or 10)
 
 
 def _retry_after(e: urllib.error.HTTPError, detail: dict) -> float | None:
@@ -67,19 +68,23 @@ def _retry_after(e: urllib.error.HTTPError, detail: dict) -> float | None:
         return None
 
 
-def refusal_text(code: int, reason: str, waited: bool) -> str:
-    """OpenRouter's 402 and 429 in plain words: what it means for this run, and what to do."""
+def refusal_text(code: int, reason: str, waited: float, asked: float | None = None) -> str:
+    """OpenRouter's 402 and 429 in plain words: what it means for this run, and what to do.
+
+    waited: how long the app waited before its last try (0 if it didn't); asked: the Retry-After OpenRouter gave."""
+    longer = (f" OpenRouter asked for a {round(asked)}-second wait; the app waits at most {round(waited)} seconds "
+              "(AGENTENT_RETRY_MAX_S), then tried once more." if waited and asked and asked > waited else
+              " The app waited the time OpenRouter asked for and tried again, and it was refused again." if waited
+              else "")
     if code == 402 and reason == "in_flight_budget_exhausted":
         return ("OpenRouter refused the call: while requests run, it holds back their largest possible cost from "
-                "your credit balance, and the balance doesn't cover another one right now (HTTP 402)."
-                + (" The app waited the time OpenRouter asked for and tried again, and it was refused again." if waited
-                   else "") + " Wait a couple of minutes, or add credits in your OpenRouter settings, which raises "
+                "your credit balance, and the balance doesn't cover another one right now (HTTP 402)." + longer
+                + " Send it again in a couple of minutes, or add credits in your OpenRouter settings, which raises "
                 "the limit. A smaller AGENTENT_MAX_TOKENS in .env also holds back less per call.")
     if code == 402:
         return ("OpenRouter refused the call: your credit balance is too low for it (HTTP 402). Add credits in your "
                 "OpenRouter settings, or pick a cheaper model.")
-    return ("OpenRouter is limiting how many requests this key may send (HTTP 429)"
-            + (", and it was still refusing after the app waited." if waited else ".") + " Try again in a minute.")
+    return ("OpenRouter is limiting how many requests this key may send (HTTP 429)." + longer + " Try again in a minute.")
 
 
 def http_transport(path: str, body: dict) -> dict:
@@ -90,7 +95,7 @@ def http_transport(path: str, body: dict) -> dict:
         API + path, data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                  "X-Title": "agentent OAuth-for-agents demo"})
-    waited = False
+    waited, asked = 0.0, None
     for attempt in range(3):  # a dropped connection or a busy provider gets two more tries
         try:
             with urllib.request.urlopen(req, timeout=300) as r:
@@ -105,17 +110,19 @@ def http_transport(path: str, body: dict) -> dict:
                 # 402 with a Retry-After is OpenRouter's in-flight budget: wait it out and try again. 402 without
                 # one is an empty balance, which waiting doesn't fix. 429 is a rate limit.
                 reason = str(((detail.get("error") or {}).get("metadata") or {}).get("reason") or "")
-                wait = _retry_after(e, detail)
-                if wait is None and e.code == 429:
-                    wait = 2.0 * (attempt + 1)
-                if wait is None or wait > max_wait_s() or attempt == 2 or (e.code == 402 and waited):
-                    raise OpenRouterError(refusal_text(e.code, reason, waited) + f" Details: {text[:300]}") from e
+                asked = _retry_after(e, detail)
+                if asked is None and e.code == 429:
+                    asked = 2.0 * (attempt + 1)
+                # A 402 gets one retry, a 429 two; never a wait longer than the cap, even when OpenRouter asks for one.
+                if asked is None or attempt == 2 or (e.code == 402 and waited):
+                    raise OpenRouterError(refusal_text(e.code, reason, waited, asked) + f" Details: {text[:300]}") from e
+                wait = min(asked, max_wait_s())
                 telemetry.log("model.wait", status=e.code, reason=reason or None, seconds=wait)
                 hook = getattr(_local, "hook", None)
                 if hook:
                     hook(wait, "too many requests running at once for your OpenRouter credits"
                          if e.code == 402 else "OpenRouter is rate limiting this key")
-                waited = True
+                waited = wait
                 time.sleep(wait)
                 continue
             if e.code in (502, 503, 504) and attempt < 2:

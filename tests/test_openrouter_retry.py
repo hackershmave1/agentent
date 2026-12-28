@@ -1,4 +1,5 @@
-"""OpenRouter's 402 and 429: wait out what it asks for, try again, and say plainly what happened when it still fails.
+"""OpenRouter's 402 and 429: wait what it asks for, but never more than AGENTENT_RETRY_MAX_S (10 seconds by default),
+try again, and say plainly what happened when it still fails.
 
 His run hit HTTP 402 in_flight_budget_exhausted with Retry-After 120: OpenRouter holds back each running call's
 largest possible cost from the credit balance, and refuses new calls once the balance can't cover them.
@@ -70,15 +71,15 @@ def run(responses):
 
 class InFlightBudget(unittest.TestCase):
     def test_it_waits_the_time_asked_and_tries_again(self):
-        out, calls, waits, told, err = run([refusal(402, "in_flight_budget_exhausted", 120), OK])
+        out, calls, waits, told, err = run([refusal(402, "in_flight_budget_exhausted", 8), OK])
         self.assertEqual(out, OK)
-        self.assertEqual((len(calls), waits), (2, [120.0]))
-        self.assertEqual(told[0][0], 120.0)
+        self.assertEqual((len(calls), waits), (2, [8.0]))
+        self.assertEqual(told[0][0], 8.0)
         self.assertIn("too many requests running at once", told[0][1])
 
     def test_it_reads_retry_after_from_the_error_body_too(self):
-        out, _, waits, _, _ = run([refusal(402, "in_flight_budget_exhausted", 30, in_body=True), OK])
-        self.assertEqual((out, waits), (OK, [30.0]))
+        out, _, waits, _, _ = run([refusal(402, "in_flight_budget_exhausted", 7, in_body=True), OK])
+        self.assertEqual((out, waits), (OK, [7.0]))
 
     def test_it_waits_once_and_then_says_why_in_plain_words(self):
         _, calls, waits, _, err = run([refusal(402, "in_flight_budget_exhausted", 5) for _ in range(3)])
@@ -86,11 +87,26 @@ class InFlightBudget(unittest.TestCase):
         self.assertIn("holds back their largest possible cost", str(err))
         self.assertIn("tried again", str(err))
 
-    def test_a_wait_longer_than_the_cap_is_not_sat_out(self):
-        with mock.patch.dict(os.environ, {"AGENTENT_RETRY_MAX_S": "20"}):
-            _, calls, waits, _, err = run([refusal(402, "in_flight_budget_exhausted", 120)])
-        self.assertEqual((len(calls), waits), (1, []))
-        self.assertIsNotNone(err)
+    def test_a_longer_wait_than_the_cap_waits_the_cap_once(self):
+        with mock.patch.dict(os.environ, {"AGENTENT_RETRY_MAX_S": ""}):  # the default, 10 seconds
+            out, calls, waits, _, _ = run([refusal(402, "in_flight_budget_exhausted", 120), OK])
+        self.assertEqual((out, len(calls), waits), (OK, 2, [10.0]))
+
+    def test_still_refused_after_the_cap_says_how_long_openrouter_asked(self):
+        with mock.patch.dict(os.environ, {"AGENTENT_RETRY_MAX_S": ""}):
+            _, calls, waits, _, err = run([refusal(402, "in_flight_budget_exhausted", 120) for _ in range(2)])
+        self.assertEqual((len(calls), waits), (2, [10.0]))
+        self.assertIn("asked for a 120-second wait", str(err))
+        self.assertIn("at most 10 seconds", str(err))
+
+    def test_the_alignment_service_never_waits_longer(self):
+        import alignment_service
+        with mock.patch.dict(os.environ, {"AGENTENT_RETRY_MAX_S": "180"}), \
+                mock.patch.object(alignment_service.config, "load_env", lambda *a, **k: None), \
+                mock.patch.object(alignment_service.config, "provider", side_effect=RuntimeError("no model here")):
+            with self.assertRaises(RuntimeError):  # the cap is set before the checker needs a model
+                alignment_service.make_checker(keyword=False)
+            self.assertLessEqual(float(os.environ["AGENTENT_RETRY_MAX_S"]), 10.0)
 
 
 class OtherRefusals(unittest.TestCase):
